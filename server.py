@@ -10,12 +10,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 import store
 import batch
+import drivers
+import hotspot
 import platforms
 import window_manager as wm
 import window_sync
 from worker import profiles, publisher
 
-VERSION = '2026-12-03-humanize-presets'
+VERSION = '2026-12-03-four-zones'
 PORT = 8766
 TOKEN = secrets.token_urlsafe(32)
 PICKER_LOCK = Lock()
@@ -89,16 +91,20 @@ class Handler(BaseHTTPRequestHandler):
                               'running':running,'current':current,'activity':activity,
                               'closing_tasks':closing_tasks,'reserved_profiles':reserved_profiles,'window_job':wm.job,
                               'window_sync':window_sync.status,'window_sync_revision':window_sync.revision,
-                              'settings':store.get_settings(),'presets':store.list_presets(),'platforms':platforms.list_platforms()})
+                              'settings':store.get_settings(),'presets':store.list_presets(),'platforms':platforms.list_platforms(),
+                              'local_chrome':True,'hotspot':True,'hotspot_job':hotspot.job,'hotspot_new_count':hotspot.new_count()})
         if path == '/api/settings':
             return self.send({'settings':store.get_settings()})
         if path == '/api/presets':
             return self.send({'presets':store.list_presets()})
+        if path == '/api/hotspots':
+            return self.send({'items':hotspot.list_items(),'rules':hotspot.list_rules(),'job':hotspot.job})
         if path == '/api/profiles':
             try:
-                return self.send({'profiles':wm.listing()})
+                windows = wm.listing()
             except Exception:
-                return self.send({'error':'无法连接比特浏览器，请确认客户端已登录且本地 API 54345 已开启。'},502)
+                return self.send({'error':'读取窗口列表失败，请检查比特浏览器或本机数据目录。'},502)
+            return self.send({'profiles':windows,'drivers':drivers.status})
         files = {'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
         if path in files:
             name,mime = files[path]
@@ -124,6 +130,28 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/presets/delete':
                 store.delete_preset(body.get('id'))
                 return self.send({'ok': True, 'presets': store.list_presets()})
+            if self.path == '/api/chrome/detect':
+                from drivers.local_chrome import find_chrome
+                return self.send({'path': find_chrome()})
+            if self.path == '/api/windows/proxy-check':
+                return self.send({'ip': wm.proxy_exit_ip(body.get('id'))})
+            if self.path == '/api/hotspots/collect':
+                hotspot.start('manual', body.get('scope'))
+                return self.send({'ok': True, 'job': hotspot.job})
+            if self.path == '/api/hotspots/stop':
+                hotspot.stop()
+                return self.send({'ok': True})
+            if self.path == '/api/hotspots/update':
+                changed = hotspot.update_items(body.get('ids'), body.get('status'), body.get('resource_note'))
+                return self.send({'changed': changed})
+            if self.path == '/api/hotspots/delete':
+                return self.send({'deleted': hotspot.delete_items(body.get('ids'))})
+            if self.path == '/api/hotspots/rules/save':
+                rule_id = hotspot.save_rule(body)
+                return self.send({'id': rule_id, 'rules': hotspot.list_rules()})
+            if self.path == '/api/hotspots/rules/delete':
+                hotspot.delete_rule(body.get('id'))
+                return self.send({'ok': True, 'rules': hotspot.list_rules()})
             if self.path == '/api/windows/credentials/export':
                 return self.send({'records': wm.export_credentials()})
             if self.path == '/api/windows/credentials/import':
@@ -240,7 +268,9 @@ if __name__ == '__main__':
         print(f'端口 {PORT} 已被占用。若比特发布台已在运行，请直接打开 http://127.0.0.1:{PORT}。', file=sys.stderr)
         raise SystemExit(1) from None
     store.init()
+    drivers.LOCAL.restore_bridges()
     Thread(target=window_sync.run, daemon=True).start()
+    Thread(target=hotspot.scheduler_loop, daemon=True).start()
     print(f'Bit Publisher: http://127.0.0.1:{PORT}',flush=True)
     try:
         server.serve_forever()

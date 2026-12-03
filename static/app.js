@@ -15,13 +15,13 @@ function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.te
 function toast(text){$('toast').textContent=text;$('toast').style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').style.display='none',6500)}
 async function api(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Publisher-Token':model?.token||''},body:JSON.stringify(body||{})});const result=await r.json();if(!r.ok)throw Error(result.error||'操作失败');return result}
 async function refresh(){try{const r=await fetch('/api/state');if(!r.ok)throw Error();const previousSync=model?.window_sync_revision;model=await r.json();render();renderSettings();renderPresetSelects();renderWindowJob();const stamp=JSON.stringify(model.tasks.map(t=>[t.id,t.state]));if(profileStateStamp!==null&&(profileStateStamp!==stamp||previousSync!==model.window_sync_revision))loadProfiles();profileStateStamp=stamp}catch(e){$('connectionText').textContent='工作台服务已断开，请重新运行 start.cmd。'}}
-async function loadProfiles(){try{$('reloadProfiles').disabled=true;const r=await fetch('/api/profiles');const data=await r.json();if(!r.ok)throw Error(data.error);windows=data.profiles;renderWindows();$('profile').replaceChildren(el('option','请选择窗口'));$('profile').firstChild.value='';for(const w of windows.filter(w=>w.state==='ready')){const o=el('option',`#${w.seq} · ${w.name||'未命名窗口'}`);o.value=w.id;$('profile').append(o)}$('connectionTitle').textContent='比特浏览器已连接';$('connectionText').textContent=`读取到 ${windows.length} 个窗口`;$('dot').classList.add('on')}catch(e){$('connectionTitle').textContent='比特浏览器未连接';$('connectionText').textContent=e.message;$('dot').classList.remove('on')}finally{$('reloadProfiles').disabled=false}}
+async function loadProfiles(){try{$('reloadProfiles').disabled=true;const r=await fetch('/api/profiles');const data=await r.json();if(!r.ok)throw Error(data.error);windows=data.profiles;renderWindows();renderHotProfileOptions();$('profile').replaceChildren(el('option','请选择窗口'));$('profile').firstChild.value='';for(const w of windows.filter(w=>w.state==='ready')){const o=el('option',`#${w.seq} · ${w.name||'未命名窗口'}`);o.value=w.id;$('profile').append(o)}renderConnection(data)}catch(e){$('connectionTitle').textContent='窗口列表读取失败';$('connectionText').textContent=e.message;$('dot').classList.remove('on')}finally{$('reloadProfiles').disabled=false}}
 function render(){document.title='比特发布台 · '+(model.version||'旧版本，请重启');const tasks=model.tasks;const valid=new Set(tasks.filter(selectable).map(t=>t.id));selected=new Set([...selected].filter(id=>valid.has(id)));$('waiting').textContent=tasks.filter(t=>['draft','queued'].includes(t.state)).length;$('working').textContent=tasks.filter(t=>['preparing','uploading','submitting'].includes(t.state)).length;$('success').textContent=tasks.filter(t=>t.state==='success').length;$('attention').textContent=tasks.filter(t=>['failed','unknown','blocked'].includes(t.state)).length;const runnableCount=tasks.filter(t=>selected.has(t.id)&&runnable(t)).length;$('run').disabled=!runnableCount||deletingTasks;$('run').textContent=runnableCount?`执行选中任务 (${runnableCount})`:'执行选中任务';$('deleteTasks').disabled=!selected.size||deletingTasks;$('deleteTasks').textContent=selected.size?`删除选中 (${selected.size})`:'删除选中';$('stop').disabled=!model.running;$('rows').replaceChildren();const list=tasks.filter(taskMatches);const choices=list.filter(selectable);const checked=choices.filter(t=>selected.has(t.id)).length;$('selectAll').disabled=!choices.length;$('selectAll').checked=!!checked&&checked===choices.length;$('selectAll').indeterminate=checked>0&&checked<choices.length;$('count').textContent=`${list.length} 个任务`;$('empty').hidden=list.length>0;
 const filtered=$('taskPlatform').value!=='all'||$('filter').value!=='all'||Boolean($('taskSearch').value.trim());
 $('emptyTitle').textContent=filtered?'没有匹配的任务':'暂无发布任务';
 $('emptyHint').textContent=filtered?'调整筛选条件或搜索关键词。':'在上方选择平台，创建第一条发布任务。';
 $('clearTaskFilters').hidden=!filtered;
-for(const t of list){const tr=el('tr'),checkCell=el('td'),check=el('input');check.type='checkbox';check.checked=selected.has(t.id);check.disabled=!selectable(t);check.setAttribute('aria-label','选择 '+t.profile_name+' 的任务');check.addEventListener('change',()=>{check.checked?selected.add(t.id):selected.delete(t.id);render()});checkCell.append(check);tr.append(checkCell);const account=el('td');account.append(el('div',t.profile_name,'handle'),el('small',t.platform==='bilibili'?'哔哩哔哩':'X / Twitter','platform-label'));tr.append(account);const content=el('td');content.append(el('div',t.text,'task-text'),el('div','▧ '+t.video.split(/[\\/]/).pop(),'meta'));tr.append(content);const state=el('td');state.append(el('span',labels[t.state]||t.state,'badge '+t.state));tr.append(state);const result=el('td');result.append(el('div',t.message,'message'));appendTaskActivity(result,t);if(t.url){const link=el('a','查看已发布帖子 ↗','result-link');link.href=t.url;link.target='_blank';link.rel='noopener noreferrer';result.append(link)}if(t.state==='unknown'){const b=el('button','核实并记录链接','resolve');b.addEventListener('click',()=>{resolveId=t.id;$('postUrl').placeholder=t.platform==='bilibili'?'https://www.bilibili.com/video/BV…':'https://x.com/username/status/…';$('postUrl').value='';$('resolveDialog').showModal()});result.append(b)}if(t.can_reassign&&model.current!==t.id)result.append(reassignButton(t));tr.append(result);$('rows').append(tr)}}
+for(const t of list){const tr=el('tr'),checkCell=el('td'),check=el('input');check.type='checkbox';check.checked=selected.has(t.id);check.disabled=!selectable(t);check.setAttribute('aria-label','选择 '+t.profile_name+' 的任务');check.addEventListener('change',()=>{check.checked?selected.add(t.id):selected.delete(t.id);render()});checkCell.append(check);tr.append(checkCell);const account=el('td');account.append(el('div',t.profile_name,'handle'),el('small',({bilibili:'哔哩哔哩',weibo:'微博'}[t.platform]||'X / Twitter'),'platform-label'));tr.append(account);const content=el('td');content.append(el('div',t.text,'task-text'),el('div','▧ '+t.video.split(/[\\/]/).pop(),'meta'));tr.append(content);const state=el('td');state.append(el('span',labels[t.state]||t.state,'badge '+t.state));tr.append(state);const result=el('td');result.append(el('div',t.message,'message'));appendTaskActivity(result,t);if(t.url){const link=el('a','查看已发布帖子 ↗','result-link');link.href=t.url;link.target='_blank';link.rel='noopener noreferrer';result.append(link)}if(t.state==='unknown'){const b=el('button','核实并记录链接','resolve');b.addEventListener('click',()=>{resolveId=t.id;$('postUrl').placeholder=t.platform==='bilibili'?'https://www.bilibili.com/video/BV…':'https://x.com/username/status/…';$('postUrl').value='';$('resolveDialog').showModal()});result.append(b)}if(t.can_reassign&&model.current!==t.id)result.append(reassignButton(t));tr.append(result);$('rows').append(tr)}}
 function newTask(){if(!windows.length){toast('请先连接比特浏览器并读取窗口列表');return}$('editor').showModal()}
 $('newTask').onclick=newTask;$('closeEditor').onclick=()=>$('editor').close();$('reloadProfiles').onclick=loadProfiles;$('filter').onchange=()=>{selected.clear();render()};
 $('selectAll').onchange=()=>{selected=$('selectAll').checked?new Set(model.tasks.filter(t=>selectable(t)&&taskMatches(t)).map(t=>t.id)):new Set();render()};
@@ -315,10 +315,27 @@ $('clearTaskFilters').onclick=()=>{
 };
 $('taskPlatform').onchange=()=>{selected.clear();render()};
 $('taskSearch').oninput=()=>{selected.clear();$('selectAll').checked=false;render()};
-function showPage(name){const isWindows=name==='windows';$('tasksPage').hidden=isWindows;$('windowsPage').hidden=!isWindows;$('navTasks').classList.toggle('active',!isWindows);$('manageWindows').classList.toggle('active',isWindows);$('pageTitle').textContent=isWindows?'窗口管理':'发布工作台';$('pageDescription').textContent=isWindows?'配置代理与账号，检测窗口状态，集中管理可用窗口。':'选择发布平台，在队列中查看发布进度。';location.hash=name}
+const PAGES={
+ hotspots:{el:'hotspotsPage',nav:'navHotspots',title:'热点雷达',desc:'采集 X、抖音、微博热点，整理网盘资源后一键带入发布。'},
+ tasks:{el:'tasksPage',nav:'navTasks',title:'发布工作台',desc:'选择发布平台，在队列中查看发布进度。'},
+ windows:{el:'windowsPage',nav:'manageWindows',title:'窗口与环境',desc:'统一管理比特浏览器与自建 Chrome 窗口：代理、账号、检测与养号。'},
+ settings:{el:'settingsPage',nav:'navSettings',title:'策略与设置',desc:'拟人发布节奏、自建 Chrome 与热点采集的全局设置。'},
+};
+function showPage(name){
+ if(!PAGES[name])name='tasks';
+ for(const [key,page] of Object.entries(PAGES)){
+  $(page.el).hidden=key!==name;
+  $(page.nav).classList.toggle('active',key===name);
+ }
+ $('pageTitle').textContent=PAGES[name].title;
+ $('pageDescription').textContent=PAGES[name].desc;
+ history.replaceState(null,'','#'+name);
+ if(name==='hotspots')loadHotspots();
+ if(name==='settings')fillSettingsForm();
+}
 $('navTasks').onclick=()=>showPage('tasks');
 $('manageWindows').onclick=()=>{showPage('windows');loadProfiles()};
-function filteredWindows(){return [...windows].sort((a,b)=>a.seq-b.seq).filter(w=>($('windowFilter').value==='all'||$('windowFilter').value===w.state)&&`${w.seq} ${w.name} ${w.proxy_ip||''} ${w.remark||''}`.toLowerCase().includes($('windowSearch').value.trim().toLowerCase()))}
+function filteredWindows(){return [...windows].sort((a,b)=>a.seq-b.seq).filter(w=>($('windowFilter').value==='all'||$('windowFilter').value===w.state)&&($('windowDriverFilter').value==='all'||(w.driver||'bitbrowser')===$('windowDriverFilter').value)&&`${w.seq} ${w.name} ${w.proxy_ip||''} ${w.remark||''}`.toLowerCase().includes($('windowSearch').value.trim().toLowerCase()))}
 function currentWindows(){return filteredWindows().slice((windowPage-1)*windowPageSize,windowPage*windowPageSize)}
 function renderWindows(){
  $('windowList').replaceChildren();
@@ -329,7 +346,7 @@ function renderWindows(){
  for(const w of currentWindows()){
   const tr=el('tr'),cell=el('td'),c=el('input');c.type='checkbox';c.checked=chosenWindows.has(w.id);c.setAttribute('aria-label','选择窗口 '+w.name);
   c.onchange=()=>{c.checked?chosenWindows.add(w.id):chosenWindows.delete(w.id);renderWindows()};cell.append(c);tr.append(cell);
-  const title=el('td');title.append(el('div',w.name||'未命名窗口','handle'),el('div','#'+w.seq,'meta'));tr.append(title);
+  const title=el('td');title.append(el('div',w.name||'未命名窗口','handle'),el('div','#'+w.seq+' · '+(w.driver==='local_chrome'?'自建 Chrome':'比特浏览器'),'meta'));if(w.fingerprint)title.append(el('div',w.fingerprint,'meta'));tr.append(title);
   tr.append(el('td',w.proxy_ip||'—','proxy-cell'),el('td',w.proxy_user||'—'),
    el('td',w.proxy_password||'—'),el('td',w.remark||'—','remark-cell'));
   const status=el('td');status.append(el('span',windowLabels[w.state],'badge '+w.state));tr.append(status);
@@ -339,6 +356,9 @@ function renderWindows(){
   const manualCheck=el('button','手动检测','text-button row-action');
   manualCheck.onclick=()=>openManualCheck([w]);
   actions.append(manualCheck);
+  const ipCheck=el('button','测出口 IP','text-button row-action');
+  ipCheck.onclick=()=>checkProxyIp(w,ipCheck);
+  actions.append(ipCheck);
   tr.append(actions);$('windowList').append(tr);
  }
  if(!rows.length){const tr=el('tr'),td=el('td','没有匹配的窗口，请调整筛选条件。','empty-cell');td.colSpan=13;tr.append(td);$('windowList').append(tr)}
@@ -432,7 +452,7 @@ function openWindowForm(mode){
  if(mode!=='create'&&!chosenWindows.size)return toast('请先选择窗口');
  windowMode=mode;$('windowForm').reset();
  $('windowFormTitle').textContent={create:'新建窗口',configure:'配置窗口',edit:'修改窗口'}[mode];
- $('namesField').hidden=mode!=='create';$('tokensField').hidden=mode==='edit';$('remarkField').hidden=mode==='configure';
+ $('namesField').hidden=mode!=='create';$('tokensField').hidden=mode==='edit';$('remarkField').hidden=mode==='configure';$('driverFields').hidden=mode!=='create';syncDriverFields();
  const targets=windows.filter(w=>chosenWindows.has(w.id)).sort((a,b)=>a.seq-b.seq);
  $('windowTargets').textContent=mode==='create'?'每行填写一个窗口名称，可同时创建多个窗口。平台默认为 x.com。':`已选 ${targets.length} 个窗口：`+targets.map(w=>`#${w.seq} ${w.name}`).join('、');
  if(mode==='configure'){
@@ -456,7 +476,7 @@ async function windowAction(action){
  if(action==='delete'&&!confirm('确定删除这些比特浏览器窗口？窗口数据将被删除：\n'+targets.map(w=>'#'+w.seq+' '+w.name).join('\n')))return;
  $('windowSubmit').disabled=true;
  try{
-  await api('/api/windows',{action,ids:action==='create'?[]:targets.map(w=>w.id),names:action==='create'?$('windowNames').value:'',proxies:['create','configure','edit'].includes(action)?$('windowProxies').value:'',tokens:['create','configure'].includes(action)?$('windowTokens').value:'',remark:$('windowRemark').value,confirm:action==='delete'});
+  await api('/api/windows',{action,ids:action==='create'?[]:targets.map(w=>w.id),names:action==='create'?$('windowNames').value:'',proxies:['create','configure','edit'].includes(action)?$('windowProxies').value:'',tokens:['create','configure'].includes(action)?$('windowTokens').value:'',remark:$('windowRemark').value,confirm:action==='delete',driver:$('windowDriver').value,language:$('windowLanguage').value,timezone:$('windowTimezone').value.trim()});
   closeWindowForm();wasWindowRunning=true;toast('窗口操作已开始，可在操作记录中查看结果');await refresh();await loadProfiles();
  }catch(e){toast(e.message)}finally{renderWindowJob()}
 }
@@ -547,7 +567,7 @@ $('stopWindowBrowse').onclick=async()=>{
   await refresh();
  }catch(error){$('stopWindowBrowse').disabled=false;toast(error.message)}
 };
-showPage(location.hash==='#windows'?'windows':'tasks');
+// 初始页面在文件末尾统一展示（需等待热点模块变量初始化）。
 
 const credentialDialog = $('credentialTransfer');
 const credentialEncoder = new TextEncoder();
@@ -724,7 +744,14 @@ $('biliPreview').onclick=async()=>{
    label.append(el('small',row.cover_name?'封面 · '+row.cover_name:'B 站默认封面'));
    title.value=row.text;title.maxLength=80;label.append(title);$('biliRows').append(label);
   }
-  $('biliStatus').textContent='共 '+result.rows.length+' 个视频，请核对视频、封面和标题。';
+  if(pendingBiliTitles.length){
+   const inputs=[...$('biliRows').querySelectorAll('input')];
+   inputs.forEach((input,i)=>{if(pendingBiliTitles[i])input.value=pendingBiliTitles[i]});
+   $('biliStatus').textContent=`共 ${result.rows.length} 个视频，已按顺序带入 ${Math.min(inputs.length,pendingBiliTitles.length)} 条热点标题，请核对。`;
+   pendingBiliTitles=[];
+  }else{
+   $('biliStatus').textContent='共 '+result.rows.length+' 个视频，请核对视频、封面和标题。';
+  }
   $('biliSubmit').disabled=false;
  }catch(error){$('biliStatus').textContent=error.message}
  finally{$('biliPreview').disabled=false}
@@ -742,13 +769,13 @@ $('biliSubmit').onclick=async()=>{
  finally{controls.forEach(e=>e.disabled=false);$('biliSubmit').disabled=!biliPlan}
 };
 
-let savingSettings=false;
+let savingSettings=false,settingsFormFilled=false;
+const paceLabels={standard:'标准拟人',fast:'快速拟人'};
 function renderSettings(){
  const settings=model?.settings;
- if(settings&&!savingSettings){
-  $('humanizePace').value=settings.humanize_pace||'standard';
-  $('queueCooldown').checked=settings.queue_cooldown!==false;
-  $('xPreBrowse').checked=settings.x_pre_browse!==false;
+ if(settings&&!settingsFormFilled&&!$('settingsPage').hidden)fillSettingsForm();
+ if(settings){
+  $('paceSummary').textContent=`${paceLabels[settings.humanize_pace]||'标准拟人'} · 任务间冷却${settings.queue_cooldown?'开':'关'} · X 发前轻浏览${settings.x_pre_browse?'开':'关'}`;
  }
  const activity=model?.activity;
  if(activity&&activity.id===null){
@@ -758,33 +785,64 @@ function renderSettings(){
  }else{
   $('queueActivity').textContent='';
  }
+ renderHotJob();
+ renderHotBadge();
 }
 
-async function saveSettings(){
- if(model?.humanize!==true){
-  toast('当前服务版本不支持拟人策略配置，请重启 start.cmd 后刷新页面。');
-  return;
- }
+function fillPaceFields(settings){
+ $('humanizePace').value=settings.humanize_pace||'standard';
+ $('queueCooldown').checked=settings.queue_cooldown!==false;
+ $('xPreBrowse').checked=settings.x_pre_browse!==false;
+}
+
+function fillSettingsForm(){
+ const s=model?.settings;
+ if(!s)return;
+ settingsFormFilled=true;
+ fillPaceFields(s);
+ $('chromePath').value=s.chrome_path||'';
+ $('hotAuto').checked=!!s.hotspot_auto;
+ $('hotInterval').value=s.hotspot_interval||60;
+ renderHotProfileOptions(s.hotspot_profile||'');
+ $('hotListWeibo').checked=!!s.hotspot_hotlists?.weibo;
+ $('hotListDouyin').checked=!!s.hotspot_hotlists?.douyin;
+ $('hotListX').checked=!!s.hotspot_hotlists?.x;
+ $('hotXRegion').value=s.hotspot_x_region||'';
+ $('hotProxy').value=s.hotspot_http_proxy||'';
+ $('hotKeywords').value=Object.entries(s.hotspot_keywords||{}).map(([name,words])=>`${name}：${words.join(',')}`).join('\n');
+ $('hotKeepUnmatched').checked=!!s.hotspot_keep_unmatched;
+}
+
+async function patchSettings(patch,okText,statusId){
+ if(savingSettings)return false;
  savingSettings=true;
+ const report=text=>statusId?($(statusId).textContent=text):toast(text);
  try{
-  const payload={
-   humanize_pace:$('humanizePace').value,
-   queue_cooldown:$('queueCooldown').checked,
-   x_pre_browse:$('xPreBrowse').checked,
-  };
-  const {settings}=await api('/api/settings',payload);
+  const {settings}=await api('/api/settings',patch);
   model.settings=settings;
-  toast(`已更新拟人策略：${settings.humanize_pace==='fast'?'快速拟人':'标准拟人'}`);
+  renderSettings();
+  report(okText);
+  return true;
  }catch(error){
-  toast(error.message);
+  report(error.message);
+  return false;
  }finally{
   savingSettings=false;
-  renderSettings();
  }
 }
-$('humanizePace').onchange=saveSettings;
-$('queueCooldown').onchange=saveSettings;
-$('xPreBrowse').onchange=saveSettings;
+
+async function savePaceSettings(){
+ const ok=await patchSettings({
+  humanize_pace:$('humanizePace').value,
+  queue_cooldown:$('queueCooldown').checked,
+  x_pre_browse:$('xPreBrowse').checked,
+ },`已更新拟人策略：${paceLabels[$('humanizePace').value]}`);
+ if(!ok&&model?.settings)fillPaceFields(model.settings);
+}
+$('humanizePace').onchange=savePaceSettings;
+$('queueCooldown').onchange=savePaceSettings;
+$('xPreBrowse').onchange=savePaceSettings;
+$('paceEdit').onclick=()=>showPage('settings');
 
 function renderPresetSelects(){
  const list=Array.isArray(model?.presets)?model.presets:[];
@@ -928,3 +986,364 @@ $('xPresetDelete').onclick=async()=>{
   $('batchInfo').textContent=error.message;
  }
 };
+
+
+/* ---------- 窗口与环境：双驱动 ---------- */
+function renderConnection(data){
+ const status=data.drivers||{};
+ const local=windows.filter(w=>w.driver==='local_chrome').length;
+ const bitCount=windows.length-local;
+ const bitOffline=status.bit_online===false;
+ $('connectionTitle').textContent=bitOffline?(local?'自建 Chrome 可用 · 比特浏览器未连接':'比特浏览器未连接'):'浏览器环境已连接';
+ $('connectionText').textContent=`比特浏览器 ${bitOffline?'离线':bitCount+' 个'} · 自建 Chrome ${local} 个`;
+ $('dot').classList.toggle('on',!bitOffline||local>0);
+}
+function syncDriverFields(){
+ $('localFields').hidden=$('windowDriver').value!=='local_chrome';
+}
+$('windowDriver').onchange=syncDriverFields;
+$('windowDriverFilter').onchange=()=>{windowPage=1;chosenWindows.clear();renderWindows()};
+async function checkProxyIp(w,button){
+ const label=button.textContent;
+ button.disabled=true;
+ button.textContent='检测中…';
+ try{
+  const {ip}=await api('/api/windows/proxy-check',{id:w.id});
+  toast(`${w.name||'#'+w.seq} 的代理出口 IP：${ip}`);
+ }catch(error){toast(error.message)}
+ finally{button.disabled=false;button.textContent=label}
+}
+
+/* ---------- 策略与设置 ---------- */
+function renderHotProfileOptions(preferred){
+ const select=$('hotProfile');
+ const current=preferred!==undefined?preferred:(select.value||model?.settings?.hotspot_profile||'');
+ select.replaceChildren(new Option('未设置（仅执行免登录热榜和微博接口）',''));
+ for(const w of [...windows].sort((a,b)=>a.seq-b.seq)){
+  select.append(new Option(`#${w.seq} · ${w.name||'未命名窗口'}（${w.driver==='local_chrome'?'自建 Chrome':'比特浏览器'}）`,w.id));
+ }
+ if(current&&![...select.options].some(option=>option.value===current)){
+  select.append(new Option(`已设置的窗口（当前未找到）`,current));
+ }
+ select.value=current;
+}
+function parseKeywords(text){
+ const result={};
+ for(const raw of text.split('\n')){
+  const line=raw.trim();
+  if(!line)continue;
+  const match=line.match(/^([^:：]+)[:：](.*)$/);
+  if(!match)throw Error(`分类关键词格式有误：「${line}」，应为「分类名：词1,词2」。`);
+  const words=match[2].split(/[,，、\s]+/).map(word=>word.trim()).filter(Boolean);
+  result[match[1].trim()]=words;
+ }
+ if(!Object.keys(result).length)throw Error('请至少保留一个热点分类。');
+ return result;
+}
+$('chromeDetect').onclick=async()=>{
+ $('chromeStatus').textContent='正在检测…';
+ try{
+  const {path}=await api('/api/chrome/detect',{});
+  $('chromeStatus').textContent='已找到 Chrome：'+path;
+ }catch(error){$('chromeStatus').textContent=error.message}
+};
+$('chromeSave').onclick=()=>patchSettings({chrome_path:$('chromePath').value.trim()},'Chrome 路径已保存。','chromeStatus');
+$('hotSettingsSave').onclick=async()=>{
+ let keywords;
+ try{keywords=parseKeywords($('hotKeywords').value)}catch(error){$('hotSettingsStatus').textContent=error.message;return}
+ const interval=$('hotInterval').valueAsNumber;
+ const ok=await patchSettings({
+  hotspot_auto:$('hotAuto').checked,
+  hotspot_interval:Number.isInteger(interval)?interval:60,
+  hotspot_profile:$('hotProfile').value,
+  hotspot_http_proxy:$('hotProxy').value.trim(),
+  hotspot_hotlists:{weibo:$('hotListWeibo').checked,douyin:$('hotListDouyin').checked,x:$('hotListX').checked},
+  hotspot_x_region:$('hotXRegion').value,
+  hotspot_keywords:keywords,
+  hotspot_keep_unmatched:$('hotKeepUnmatched').checked,
+ },'采集设置已保存。','hotSettingsStatus');
+ if(ok)renderHotspots();
+};
+$('settingsCredentialTransfer').onclick=()=>$('openCredentialTransfer').click();
+
+/* ---------- 热点雷达 ---------- */
+let hotItems=[],hotRules=[],hotSelected=new Set(),hotCategory='all',pendingBiliTitles=[],hotLastFinished=null,hotLoading=false;
+const hotStatusLabels={new:'新发现',collecting:'找资源中',ready:'素材就绪',published:'已发布',ignored:'已忽略'};
+const hotPlatformLabels={x:'X',douyin:'抖音',weibo:'微博'};
+const hotSourceLabels={hotlist:'免登录热榜',keyword:'关键词',account:'对标博主'};
+const hotModeLabels={keyword:'关键词',account:'对标博主'};
+function fmtNum(value){
+ const n=Number(value)||0;
+ if(n>=1e8)return (n/1e8).toFixed(1)+'亿';
+ if(n>=1e4)return (n/1e4).toFixed(1)+'万';
+ return String(n);
+}
+function fmtTime(ts){
+ return ts?new Date(ts*1000).toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+}
+async function loadHotspots(){
+ if(hotLoading)return;
+ hotLoading=true;
+ try{
+  const response=await fetch('/api/hotspots');
+  const data=await response.json();
+  if(!response.ok)throw Error(data.error||'读取热点失败');
+  hotItems=data.items;
+  hotRules=data.rules;
+  renderHotspots();
+  renderHotRules();
+ }catch(error){toast(error.message)}
+ finally{hotLoading=false}
+}
+function hotCategories(){
+ const keys=Object.keys(model?.settings?.hotspot_keywords||{});
+ const extra=[...new Set(hotItems.map(item=>item.category))].filter(name=>!keys.includes(name));
+ return [...keys,...extra];
+}
+function hotMatches(item,ignoreCategory){
+ const status=$('hotStatus').value;
+ if(status==='active'&&!['new','collecting','ready'].includes(item.status))return false;
+ if(!['active','all'].includes(status)&&item.status!==status)return false;
+ if($('hotPlatform').value!=='all'&&item.platform!==$('hotPlatform').value)return false;
+ if(!ignoreCategory&&hotCategory!=='all'&&item.category!==hotCategory)return false;
+ const query=$('hotSearch').value.trim().toLowerCase();
+ return !query||[item.title,item.content,item.author,item.resource_note,item.matched].join(' ').toLowerCase().includes(query);
+}
+function hotScore(item){return item.source==='hotlist'?item.heat:(item.likes+item.comments*2+item.shares*3)}
+function filteredHot(){
+ const list=hotItems.filter(item=>hotMatches(item,false));
+ if($('hotSort').value==='hot')list.sort((a,b)=>hotScore(b)-hotScore(a));
+ return list;
+}
+function renderHotSelection(list){
+ $('hotSelection').textContent=`已选 ${hotSelected.size} 项`;
+ $('hotAll').checked=list.length>0&&list.every(item=>hotSelected.has(item.id));
+ $('hotAll').indeterminate=hotSelected.size>0&&!$('hotAll').checked;
+}
+function renderHotspots(){
+ const tabs=$('hotCategoryTabs');
+ tabs.replaceChildren();
+ const base=hotItems.filter(item=>hotMatches(item,true));
+ const categories=hotCategories();
+ if(hotCategory!=='all'&&!categories.includes(hotCategory))hotCategory='all';
+ for(const name of ['all',...categories]){
+  const count=name==='all'?base.length:base.filter(item=>item.category===name).length;
+  const button=el('button',name==='all'?'全部':name);
+  button.type='button';
+  button.className=hotCategory===name?'active':'';
+  button.append(el('span',String(count),'tab-count'));
+  button.onclick=()=>{hotCategory=name;hotSelected.clear();renderHotspots()};
+  tabs.append(button);
+ }
+ const list=filteredHot();
+ const valid=new Set(list.map(item=>item.id));
+ hotSelected=new Set([...hotSelected].filter(id=>valid.has(id)));
+ $('hotCount').textContent=`${list.length} 条`+(list.length>500?'（显示前 500 条）':'');
+ $('hotEmpty').hidden=list.length>0;
+ renderHotSelection(list);
+ const rows=$('hotRows');
+ rows.replaceChildren();
+ for(const item of list.slice(0,500)){
+  const tr=el('tr');
+  const checkCell=el('td'),check=el('input');
+  check.type='checkbox';
+  check.checked=hotSelected.has(item.id);
+  check.setAttribute('aria-label','选择热点 '+item.title);
+  check.onchange=()=>{check.checked?hotSelected.add(item.id):hotSelected.delete(item.id);renderHotSelection(list)};
+  checkCell.append(check);
+  const source=el('td');
+  source.append(el('span',hotPlatformLabels[item.platform]||item.platform,'hot-platform '+item.platform),el('div',hotSourceLabels[item.source]||item.source,'meta'));
+  if(item.author)source.append(el('div',item.author,'meta'));
+  const content=el('td');
+  const link=el('a',item.title||'（无标题）','hot-title');
+  link.href=item.url;link.target='_blank';link.rel='noopener noreferrer';
+  content.append(link);
+  if(item.content&&item.content!==item.title)content.append(el('div',item.content,'hot-content'));
+  content.append(el('div',[item.published_at?'发布 '+item.published_at:'','采集 '+fmtTime(item.first_seen),item.has_video?'含视频':''].filter(Boolean).join(' · '),'meta'));
+  const category=el('td');
+  category.append(el('span',item.category,'cat-tag'));
+  if(item.matched)category.append(el('div','命中：'+item.matched,'meta'));
+  const metrics=el('td'),box=el('div',null,'hot-metrics');
+  if(item.source==='hotlist'){
+   box.append(el('div',`第 ${item.hot_rank} 名`));
+   if(item.heat)box.append(el('div','热度 '+fmtNum(item.heat)));
+  }else{
+   box.append(el('div',`赞 ${fmtNum(item.likes)} · 评 ${fmtNum(item.comments)}`),el('div',`转 ${fmtNum(item.shares)}`+(item.views?` · 播 ${fmtNum(item.views)}`:'')));
+  }
+  metrics.append(box);
+  const status=el('td');
+  status.append(el('span',hotStatusLabels[item.status]||item.status,'badge '+item.status));
+  const noteCell=el('td'),note=el('textarea');
+  note.className='hot-note';note.rows=2;note.maxLength=2000;note.value=item.resource_note||'';
+  note.placeholder='粘贴网盘链接或本地素材路径';
+  note.onchange=async()=>{
+   try{
+    const value=note.value.trim();
+    await api('/api/hotspots/update',{ids:[item.id],resource_note:value});
+    item.resource_note=value;
+    if(value&&['new','collecting'].includes(item.status)){
+     await api('/api/hotspots/update',{ids:[item.id],status:'ready'});
+     item.status='ready';
+     renderHotspots();
+     toast('资源备注已保存，已标记为「素材就绪」');
+    }else toast('资源备注已保存');
+   }catch(error){toast(error.message)}
+  };
+  noteCell.append(note);
+  tr.append(checkCell,source,content,category,metrics,status,noteCell);
+  rows.append(tr);
+ }
+}
+function renderHotJob(){
+ const job=model?.hotspot_job;
+ if(!job)return;
+ const box=$('hotJob');
+ const wasOpen=box.querySelector('details')?.open;
+ box.classList.toggle('running',job.running);
+ box.replaceChildren();
+ let head;
+ if(job.running)head='正在采集 · '+job.message;
+ else if(job.finished)head=`上次采集 ${fmtTime(job.finished)}（${job.trigger==='auto'?'定时':'手动'}）· ${job.message}`;
+ else head=job.message||'尚未采集。';
+ if(model.settings?.hotspot_auto&&job.next_auto&&!job.running)head+=` · 下次定时采集约 ${fmtTime(job.next_auto)}`;
+ box.append(document.createTextNode(head));
+ if(job.results?.length>1){
+  const details=el('details');
+  details.open=!!wasOpen;
+  details.append(el('summary','查看明细'));
+  const ol=el('ol');
+  for(const line of job.results)ol.append(el('li',line));
+  details.append(ol);
+  box.append(details);
+ }
+ $('hotStop').hidden=!job.running;
+ $('hotCollect').disabled=job.running;
+ if(hotLastFinished!==null&&job.finished&&job.finished!==hotLastFinished&&!job.running)loadHotspots();
+ hotLastFinished=job.finished||0;
+}
+function renderHotBadge(){
+ const count=model?.hotspot_new_count||0;
+ $('hotspotBadge').hidden=!count;
+ $('hotspotBadge').textContent=count>99?'99+':String(count);
+}
+$('hotCollect').onclick=async()=>{
+ $('hotCollect').disabled=true;
+ try{await api('/api/hotspots/collect',{});toast('已开始采集热点');await refresh()}
+ catch(error){toast(error.message);$('hotCollect').disabled=false}
+};
+$('hotStop').onclick=async()=>{
+ try{await api('/api/hotspots/stop',{});toast('已请求停止采集')}catch(error){toast(error.message)}
+};
+$('hotSearch').oninput=()=>{hotSelected.clear();renderHotspots()};
+for(const id of ['hotPlatform','hotStatus','hotSort'])$(id).onchange=()=>{hotSelected.clear();renderHotspots()};
+$('hotAll').onchange=()=>{
+ const list=filteredHot().slice(0,500);
+ hotSelected=$('hotAll').checked?new Set(list.map(item=>item.id)):new Set();
+ renderHotspots();
+};
+for(const button of document.querySelectorAll('[data-hot-status]')){
+ button.onclick=async()=>{
+  const ids=[...hotSelected];
+  const status=button.dataset.hotStatus;
+  if(!ids.length)return toast('请先勾选热点');
+  try{
+   await api('/api/hotspots/update',{ids,status});
+   for(const item of hotItems)if(hotSelected.has(item.id))item.status=status;
+   hotSelected.clear();
+   renderHotspots();
+   toast(`已将 ${ids.length} 条标记为「${hotStatusLabels[status]}」`);
+  }catch(error){toast(error.message)}
+ };
+}
+$('hotDelete').onclick=async()=>{
+ const ids=[...hotSelected];
+ if(!ids.length)return toast('请先勾选热点');
+ if(!confirm(`删除选中的 ${ids.length} 条热点？再次采集到同一内容时会重新出现。`))return;
+ try{
+  const {deleted}=await api('/api/hotspots/delete',{ids});
+  hotItems=hotItems.filter(item=>!hotSelected.has(item.id));
+  hotSelected.clear();
+  renderHotspots();
+  toast(`已删除 ${deleted} 条热点`);
+ }catch(error){toast(error.message)}
+};
+function selectedHot(){return filteredHot().filter(item=>hotSelected.has(item.id))}
+$('hotToX').onclick=()=>{
+ const list=selectedHot();
+ if(!list.length)return toast('请先勾选要带入的热点');
+ const texts=list.map(item=>[(item.title||item.content||'').trim(),(item.resource_note||'').trim()].filter(Boolean).join('\n'));
+ if(texts.some(text=>/^\s*===\s*$/m.test(text)))return toast('所选热点内容包含单独一行的 ===，请先修改资源备注。');
+ showPage('tasks');
+ $('batchNew').click();
+ batchGenerated=texts.join('\n===\n');
+ $('batchPastedText').value='';
+ $('batchTexts').value='';
+ $('batchCaptionStatus').textContent=`已从热点带入 ${list.length} 条文案（含资源备注）。文案条数需与勾选窗口数一致；仅文案模式下 1 条可用于全部窗口。`;
+};
+$('hotToBili').onclick=()=>{
+ const list=selectedHot();
+ if(!list.length)return toast('请先勾选要带入的热点');
+ pendingBiliTitles=list.map(item=>(item.title||item.content||'').replace(/\s+/g,' ').trim().slice(0,80)).filter(Boolean);
+ showPage('tasks');
+ $('biliOpen').click();
+ $('biliStatus').textContent=`已暂存 ${pendingBiliTitles.length} 条热点标题，预览配对后会按顺序填入。`;
+};
+
+const rulePlaceholders={
+ 'x:keyword':'关键词，例如 漫剧 合集','x:account':'@用户名 或 https://x.com/用户名',
+ 'douyin:keyword':'关键词，例如 吃瓜','douyin:account':'主页链接，或以 MS4wLj 开头的 sec_uid',
+ 'weibo:keyword':'关键词，例如 未删减','weibo:account':'数字 UID，或 weibo.com/u/UID 主页链接',
+};
+function syncRulePlaceholder(){$('ruleTarget').placeholder=rulePlaceholders[`${$('rulePlatform').value}:${$('ruleMode').value}`]}
+$('rulePlatform').onchange=syncRulePlaceholder;
+$('ruleMode').onchange=syncRulePlaceholder;
+function ruleFields(rule){return {platform:rule.platform,mode:rule.mode,target:rule.target,category:rule.category,min_likes:rule.min_likes,enabled:rule.enabled}}
+function renderHotRules(){
+ $('ruleCategories').replaceChildren(...hotCategories().map(name=>{const option=el('option');option.value=name;return option}));
+ const body=$('hotRuleRows');
+ body.replaceChildren();
+ if(!hotRules.length){
+  const tr=el('tr'),td=el('td','暂无规则。添加关键词或对标博主后，点击「一键采集」即可执行。','empty-cell');
+  td.colSpan=8;tr.append(td);body.append(tr);
+  return;
+ }
+ for(const rule of hotRules){
+  const tr=el('tr');
+  tr.append(el('td',hotPlatformLabels[rule.platform]),el('td',hotModeLabels[rule.mode]),el('td',rule.target),el('td',rule.category),el('td',String(rule.min_likes)));
+  const enabledCell=el('td'),toggle=el('input');
+  toggle.type='checkbox';toggle.checked=rule.enabled;toggle.setAttribute('aria-label','启用规则 '+rule.target);
+  toggle.onchange=async()=>{
+   try{const result=await api('/api/hotspots/rules/save',{...ruleFields(rule),enabled:toggle.checked,id:rule.id});hotRules=result.rules;renderHotRules()}
+   catch(error){toggle.checked=!toggle.checked;$('ruleStatus').textContent=error.message}
+  };
+  enabledCell.append(toggle);
+  const removeCell=el('td'),remove=el('button','删除','text-button');
+  remove.type='button';
+  remove.onclick=async()=>{
+   if(!confirm(`删除规则「${rule.target}」？`))return;
+   try{const result=await api('/api/hotspots/rules/delete',{id:rule.id});hotRules=result.rules;renderHotRules()}
+   catch(error){$('ruleStatus').textContent=error.message}
+  };
+  removeCell.append(remove);
+  tr.append(enabledCell,el('td',rule.last_result?`${fmtTime(rule.last_run)} · ${rule.last_result}`:'尚未执行'),removeCell);
+  body.append(tr);
+ }
+}
+$('hotRules').onclick=()=>{$('ruleStatus').textContent='';syncRulePlaceholder();renderHotRules();$('hotRulesDialog').showModal()};
+$('hotRulesClose').onclick=()=>$('hotRulesDialog').close();
+$('hotRuleForm').onsubmit=async event=>{
+ event.preventDefault();
+ const minLikes=$('ruleMinLikes').valueAsNumber;
+ try{
+  const result=await api('/api/hotspots/rules/save',{
+   platform:$('rulePlatform').value,mode:$('ruleMode').value,target:$('ruleTarget').value.trim(),
+   category:$('ruleCategory').value.trim(),min_likes:Number.isInteger(minLikes)?minLikes:0,enabled:true,
+  });
+  hotRules=result.rules;
+  $('ruleTarget').value='';
+  $('ruleStatus').textContent='规则已添加，下次采集时执行。';
+  renderHotRules();
+ }catch(error){$('ruleStatus').textContent=error.message}
+};
+
+showPage((location.hash||'#tasks').slice(1));

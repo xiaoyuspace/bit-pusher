@@ -65,7 +65,11 @@ def sync_once():
 
     init()
     try:
+        import drivers
         ids = {profile['id'] for profile in profiles()}
+        if drivers.status.get('bit_online') is False:
+            # 比特浏览器离线时无法确认完整窗口列表，退回到共享本地已有记录。
+            ids = None
     except Exception:
         # Existing records can still be shared while BitBrowser is offline.
         ids = None

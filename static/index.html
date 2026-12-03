@@ -1,6 +1,19 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>比特发布台 · 发布工作台</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head><body>
-<aside><div class="brand">▥ <span>比特发布台<small>BIT PUBLISHER</small></span></div><div class="nav-caption">工作空间</div><button class="nav active" id="navTasks">发布工作台</button><button class="nav" id="manageWindows">窗口管理</button><div class="aside-note">本机运行<br>比特浏览器 Local API<br><span>127.0.0.1:54345</span></div></aside>
-<main><header><div><h1 id="pageTitle">发布工作台</h1><p id="pageDescription">选择发布平台，在队列中查看发布进度。</p></div><section class="connection"><span class="dot" id="dot"></span><div><strong id="connectionTitle">连接比特浏览器</strong><p id="connectionText">正在读取窗口列表…</p></div><button id="reloadProfiles">刷新窗口</button></section></header>
+<aside><div class="brand">▥ <span>比特发布台<small>BIT PUBLISHER</small></span></div><div class="nav-caption">工作空间</div><button class="nav" id="navHotspots">热点雷达<span class="nav-badge" id="hotspotBadge" hidden></span></button><button class="nav active" id="navTasks">发布工作台</button><button class="nav" id="manageWindows">窗口与环境</button><button class="nav" id="navSettings">策略与设置</button><div class="aside-note">本机运行<br>比特浏览器 Local API<br><span>127.0.0.1:54345</span><br>自建 Chrome · 本地代理桥</div></aside>
+<main><header><div><h1 id="pageTitle">发布工作台</h1><p id="pageDescription">选择发布平台，在队列中查看发布进度。</p></div><section class="connection"><span class="dot" id="dot"></span><div><strong id="connectionTitle">浏览器环境</strong><p id="connectionText">正在读取窗口列表…</p></div><button id="reloadProfiles">刷新窗口</button></section></header>
+<section id="hotspotsPage" hidden>
+<div class="hot-toolbar">
+  <div class="hot-tabs" id="hotCategoryTabs" role="tablist" aria-label="热点分类"></div>
+  <div class="hot-actions"><button type="button" id="hotRules">规则管理</button><button type="button" id="hotStop" hidden>停止采集</button><button type="button" class="primary" id="hotCollect">一键采集</button></div>
+</div>
+<p class="hot-job" id="hotJob" role="status"></p>
+<section class="panel">
+  <div class="toolbar"><input type="search" id="hotSearch" placeholder="搜索标题、正文、作者或资源备注" aria-label="搜索热点"><select id="hotPlatform" aria-label="筛选平台"><option value="all">全部平台</option><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="weibo">微博</option></select><select id="hotStatus" aria-label="筛选状态"><option value="active">待处理（新发现 / 找资源 / 就绪）</option><option value="all">全部状态</option><option value="new">新发现</option><option value="collecting">找资源中</option><option value="ready">素材就绪</option><option value="published">已发布</option><option value="ignored">已忽略</option></select><select id="hotSort" aria-label="排序"><option value="time">按采集时间</option><option value="hot">按热度</option></select><span id="hotCount"></span></div>
+  <div class="bulk-bar"><label><input type="checkbox" id="hotAll"> 全选筛选结果</label><strong id="hotSelection">已选 0 项</strong><button type="button" data-hot-status="collecting">找资源中</button><button type="button" data-hot-status="ready">素材就绪</button><button type="button" data-hot-status="published">已发布</button><button type="button" data-hot-status="ignored">忽略</button><button type="button" id="hotDelete" class="danger">删除</button><span class="bulk-sep"></span><button type="button" id="hotToX">带入 X 批量文案</button><button type="button" id="hotToBili">带入 B 站标题</button></div>
+  <div class="table-wrap"><table class="hot-table"><thead><tr><th></th><th>来源</th><th>热点内容</th><th>分类</th><th>热度指标</th><th>状态</th><th>资源备注（网盘链接 / 素材路径）</th></tr></thead><tbody id="hotRows"></tbody></table></div>
+  <div id="hotEmpty" class="empty-block"><h3>暂无热点</h3><p>点击「一键采集」抓取免登录热榜，或在「规则管理」中添加关键词与对标博主。</p></div>
+</section>
+</section>
 <div id="tasksPage">
 <section class="platforms" aria-label="选择发布平台">
   <article class="platform x-platform">
@@ -11,21 +24,64 @@
     <div class="platform-name"><span class="platform-mark" aria-hidden="true">哔</span><h2>哔哩哔哩</h2></div>
     <div class="platform-actions"><button class="primary" id="biliOpen">批量视频投稿</button><span>每个窗口投稿一个视频</span></div>
   </article>
+  <article class="platform weibo-platform is-soon">
+    <div class="platform-name"><span class="platform-mark" aria-hidden="true">微</span><h2>微博</h2><span class="soon-tag">规划中</span></div>
+    <div class="platform-actions"><button class="primary" disabled>批量发布</button><span>适配器已预留，后续接入</span></div>
+  </article>
 </section>
 <section class="humanize-bar" aria-label="拟人发布策略">
-  <div class="humanize-group">
-    <span class="humanize-label">拟人配速</span>
-    <select id="humanizePace" aria-label="拟人配速">
-      <option value="standard">标准拟人（推荐 · 拟真度高）</option>
-      <option value="fast">快速拟人（较快 · 适合大批量）</option>
-    </select>
-  </div>
-  <label class="humanize-toggle"><input type="checkbox" id="queueCooldown" checked> 任务间随机冷却</label>
-  <label class="humanize-toggle"><input type="checkbox" id="xPreBrowse" checked> X 发前首页轻浏览</label>
+  <span class="humanize-label">拟人策略</span>
+  <span id="paceSummary">读取中…</span>
+  <button type="button" class="text-button" id="paceEdit">调整</button>
   <span class="humanize-activity" id="queueActivity" role="status"></span>
 </section>
 <section class="stats"><article><span>等待执行</span><b id="waiting">0</b><small>草稿与排队任务</small></article><article><span>正在执行</span><b id="working">0</b><small>逐个窗口处理</small></article><article><span>发布成功</span><b id="success">0</b><small>成功结果已记录</small></article><article><span>需要处理</span><b id="attention">0</b><small>失败、受阻或结果待核实</small></article></section>
-<section class="panel"><div class="panel-head"><div><h2>发布队列</h2><p>勾选任务后点击执行，将直接上传并发布到对应账号。</p></div><div class="actions"><button id="deleteTasks" class="danger" disabled>删除选中</button><button id="stop">停止全部队列</button><button class="primary" id="run">执行选中任务</button></div></div><div class="toolbar"><label><input type="checkbox" id="selectAll"> 全选筛选结果</label><input type="search" id="taskSearch" placeholder="搜索窗口、文案或视频" aria-label="搜索任务"><select id="taskPlatform" aria-label="筛选发布平台"><option value="all">全部平台</option><option value="x">X / Twitter</option><option value="bilibili">哔哩哔哩</option></select><select id="filter" aria-label="筛选任务"><option value="all">全部状态</option><option value="draft">草稿</option><option value="success">已发布</option><option value="failed">失败</option><option value="unknown">结果待核实</option><option value="blocked">无法自动发帖</option></select><span id="count">0 个任务</span></div><div class="table-wrap"><table><thead><tr><th></th><th>浏览器窗口</th><th>文案与视频</th><th>状态</th><th>结果与操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty"><h3 id="emptyTitle">暂无发布任务</h3><p id="emptyHint">在上方选择平台，创建第一条发布任务。</p><button id="clearTaskFilters" hidden>清除筛选</button></div><footer>提交结果不明确时不会自动重试。停止队列会取消待执行任务；已提交的帖子无法通过停止撤回。</footer></section><p class="bottom">视频上传最长等待 20 分钟。登录、验证或页面异常会暂停该任务，并保留原因。</p></div><section id="windowsPage" hidden><div class="stats window-stats"><article><span>全部窗口</span><b id="totalWindows">0</b><small>比特浏览器窗口</small></article><article><span>可使用</span><b id="readyWindows">0</b><small>已通过窗口检测</small></article><article><span>待配置</span><b id="pendingWindows">0</b><small>需要配置或检测</small></article><article><span>待删除</span><b id="deleteWindows">0</b><small>账号验证或受限</small></article></div><section class="panel"><div class="panel-head"><div><h2>窗口列表</h2><p>勾选窗口执行批量操作，代理与 token 按窗口序号顺序配对。</p></div><button class="primary" id="windowCreate">＋ 新建窗口</button></div><div class="toolbar"><input id="windowSearch" type="search" placeholder="搜索名称、序号、代理 IP 或备注" aria-label="搜索窗口"><select id="windowFilter" aria-label="筛选窗口状态"><option value="all">全部状态</option><option value="pending">待配置</option><option value="ready">可使用</option><option value="delete">待删除</option></select><span id="windowCount"></span></div><div class="bulk-bar"><label><input type="checkbox" id="windowsAll"> 全选本页</label><strong id="windowSelection">已选 0 项</strong><button id="windowConfigure">批量配置</button><button id="windowDetect">检测窗口</button><button id="windowManualCheck">批量手动检测</button><button id="windowBrowse">养号</button><button id="stopWindowBrowse" hidden>停止养号</button><button id="windowDelete" class="danger">删除待删除窗口</button><button id="clearWindows" class="text-button">清空选择</button></div><div class="table-wrap"><table class="windows-table"><thead><tr><th></th><th>窗口</th><th>代理 IP</th><th>IP 账号</th><th>IP 密码</th><th>备注</th><th>状态</th><th>最近检测</th><th>检测结果</th><th>用户名</th><th>密码</th><th>2FA</th><th>操作</th></tr></thead><tbody id="windowList"></tbody></table></div><div class="pagination"><span id="windowPageInfo"></span><div class="actions"><select id="windowPageSize" aria-label="每页窗口条数"><option value="10" selected>每页 10 条</option><option value="20">每页 20 条</option><option value="50">每页 50 条</option></select><button id="windowPrev">上一页</button><button id="windowNext">下一页</button></div></div></section><section class="panel operation-panel"><h2>操作记录</h2><p id="windowProgress" role="status"></p><p id="windowSyncStatus" role="status"></p><button id="openCredentialTransfer" type="button">迁移窗口凭据</button><div id="windowResults"></div></section></section></main>
+<section class="panel"><div class="panel-head"><div><h2>发布队列</h2><p>勾选任务后点击执行，将直接上传并发布到对应账号。</p></div><div class="actions"><button id="deleteTasks" class="danger" disabled>删除选中</button><button id="stop">停止全部队列</button><button class="primary" id="run">执行选中任务</button></div></div><div class="toolbar"><label><input type="checkbox" id="selectAll"> 全选筛选结果</label><input type="search" id="taskSearch" placeholder="搜索窗口、文案或视频" aria-label="搜索任务"><select id="taskPlatform" aria-label="筛选发布平台"><option value="all">全部平台</option><option value="x">X / Twitter</option><option value="bilibili">哔哩哔哩</option><option value="weibo">微博</option></select><select id="filter" aria-label="筛选任务"><option value="all">全部状态</option><option value="draft">草稿</option><option value="success">已发布</option><option value="failed">失败</option><option value="unknown">结果待核实</option><option value="blocked">无法自动发帖</option></select><span id="count">0 个任务</span></div><div class="table-wrap"><table><thead><tr><th></th><th>浏览器窗口</th><th>文案与视频</th><th>状态</th><th>结果与操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty"><h3 id="emptyTitle">暂无发布任务</h3><p id="emptyHint">在上方选择平台，创建第一条发布任务。</p><button id="clearTaskFilters" hidden>清除筛选</button></div><footer>提交结果不明确时不会自动重试。停止队列会取消待执行任务；已提交的帖子无法通过停止撤回。</footer></section><p class="bottom">视频上传最长等待 20 分钟。登录、验证或页面异常会暂停该任务，并保留原因。</p></div><section id="windowsPage" hidden><div class="stats window-stats"><article><span>全部窗口</span><b id="totalWindows">0</b><small>比特浏览器 + 自建 Chrome</small></article><article><span>可使用</span><b id="readyWindows">0</b><small>已通过窗口检测</small></article><article><span>待配置</span><b id="pendingWindows">0</b><small>需要配置或检测</small></article><article><span>待删除</span><b id="deleteWindows">0</b><small>账号验证或受限</small></article></div><section class="panel"><div class="panel-head"><div><h2>窗口列表</h2><p>勾选窗口执行批量操作，代理与 token 按窗口序号顺序配对。</p></div><button class="primary" id="windowCreate">＋ 新建窗口</button></div><div class="toolbar"><input id="windowSearch" type="search" placeholder="搜索名称、序号、代理 IP 或备注" aria-label="搜索窗口"><select id="windowFilter" aria-label="筛选窗口状态"><option value="all">全部状态</option><option value="pending">待配置</option><option value="ready">可使用</option><option value="delete">待删除</option></select><select id="windowDriverFilter" aria-label="筛选浏览器驱动"><option value="all">全部驱动</option><option value="bitbrowser">比特浏览器</option><option value="local_chrome">自建 Chrome</option></select><span id="windowCount"></span></div><div class="bulk-bar"><label><input type="checkbox" id="windowsAll"> 全选本页</label><strong id="windowSelection">已选 0 项</strong><button id="windowConfigure">批量配置</button><button id="windowDetect">检测窗口</button><button id="windowManualCheck">批量手动检测</button><button id="windowBrowse">养号</button><button id="stopWindowBrowse" hidden>停止养号</button><button id="windowDelete" class="danger">删除待删除窗口</button><button id="clearWindows" class="text-button">清空选择</button></div><div class="table-wrap"><table class="windows-table"><thead><tr><th></th><th>窗口</th><th>代理 IP</th><th>IP 账号</th><th>IP 密码</th><th>备注</th><th>状态</th><th>最近检测</th><th>检测结果</th><th>用户名</th><th>密码</th><th>2FA</th><th>操作</th></tr></thead><tbody id="windowList"></tbody></table></div><div class="pagination"><span id="windowPageInfo"></span><div class="actions"><select id="windowPageSize" aria-label="每页窗口条数"><option value="10" selected>每页 10 条</option><option value="20">每页 20 条</option><option value="50">每页 50 条</option></select><button id="windowPrev">上一页</button><button id="windowNext">下一页</button></div></div></section><section class="panel operation-panel"><h2>操作记录</h2><p id="windowProgress" role="status"></p><p id="windowSyncStatus" role="status"></p><button id="openCredentialTransfer" type="button">迁移窗口凭据</button><div id="windowResults"></div></section></section>
+<section id="settingsPage" hidden>
+<div class="settings-grid">
+  <section class="panel settings-card">
+    <h2>拟人发布策略</h2>
+    <p class="card-desc">影响 X 与 B 站的键入节奏、鼠标移动、页面停顿和任务间隔。修改后立即生效。</p>
+    <label class="field">拟人配速<select id="humanizePace"><option value="standard">标准拟人（推荐 · 拟真度高）</option><option value="fast">快速拟人（较快 · 适合大批量）</option></select></label>
+    <label class="check"><input type="checkbox" id="queueCooldown"> 批量任务之间随机冷却（标准 25–55 秒 / 快速 10–25 秒）</label>
+    <label class="check"><input type="checkbox" id="xPreBrowse"> X 发帖前先浏览首页，再点击发帖入口</label>
+  </section>
+  <section class="panel settings-card">
+    <h2>自建 Chrome</h2>
+    <p class="card-desc">每个窗口独立用户目录，经本地转发桥使用账密 SOCKS5，并关闭 WebRTC 非代理通道。未配置代理的自建窗口不会启动。</p>
+    <label class="field">chrome.exe 路径（留空自动检测）<input id="chromePath" autocomplete="off" placeholder="C:\Program Files\Google\Chrome\Application\chrome.exe"></label>
+    <div class="card-actions"><button type="button" id="chromeDetect">检测 Chrome</button><button type="button" class="primary" id="chromeSave">保存路径</button></div>
+    <p id="chromeStatus" class="card-status" role="status"></p>
+  </section>
+  <section class="panel settings-card wide">
+    <h2>热点采集</h2>
+    <p class="card-desc">免登录热榜直接抓取公开接口；关键词与对标博主中的 X、抖音规则在「采集窗口」中执行，建议使用与发帖号隔离的专用账号。抖音出现人机验证时会暂停，需要你在窗口中手动完成。</p>
+    <div class="settings-row">
+      <label class="check"><input type="checkbox" id="hotAuto"> 后台定时采集</label>
+      <label class="field inline">间隔（分钟）<input id="hotInterval" type="number" min="15" max="720" step="5"></label>
+      <label class="field inline">采集窗口<select id="hotProfile"><option value="">未设置</option></select></label>
+    </div>
+    <div class="settings-row">
+      <span class="field-label">免登录热榜</span>
+      <label class="check"><input type="checkbox" id="hotListWeibo"> 微博热搜</label>
+      <label class="check"><input type="checkbox" id="hotListDouyin"> 抖音热榜</label>
+      <label class="check"><input type="checkbox" id="hotListX"> X 趋势</label>
+      <label class="field inline">X 趋势地区<select id="hotXRegion"><option value="">全球</option><option value="taiwan">台湾</option><option value="hong-kong">香港</option><option value="japan">日本</option><option value="singapore">新加坡</option><option value="united-states">美国</option></select></label>
+    </div>
+    <label class="field">HTTP 代理（可选，用于访问 X 趋势等境外源，例如 http://127.0.0.1:7890）<input id="hotProxy" autocomplete="off" placeholder="留空表示直连"></label>
+    <label class="field">分类关键词（每行一个分类，格式：分类名：词1,词2）<textarea id="hotKeywords" rows="4" spellcheck="false"></textarea></label>
+    <label class="check"><input type="checkbox" id="hotKeepUnmatched"> 热榜中未命中关键词的条目也保留（归入「其他」）</label>
+    <div class="card-actions"><button type="button" class="primary" id="hotSettingsSave">保存采集设置</button></div>
+    <p id="hotSettingsStatus" class="card-status" role="status"></p>
+  </section>
+  <section class="panel settings-card">
+    <h2>数据与迁移</h2>
+    <p class="card-desc">任务数据库、失败归档、热点池和自建 Chrome 用户目录都保存在本机 data 目录，不会提交到仓库。</p>
+    <div class="card-actions"><button type="button" id="settingsCredentialTransfer">迁移窗口凭据</button></div>
+  </section>
+</div>
+</section>
+</main>
 <dialog id="captionDialog">
 <form id="captionForm">
 <div class="dialog-head"><h2>生成批量文案</h2><button type="button" id="captionClose" aria-label="关闭">×</button></div>
@@ -65,7 +121,7 @@
 <button id="biliPreview">检查数量并预览配对</button><div id="biliRows"></div>
 <p id="biliStatus" role="status"></p><button class="primary" id="biliSubmit" disabled>确认并批量投稿</button></dialog><dialog id="batchDialog"><div class="dialog-head"><h2>X · 批量发布</h2><button id="batchClose">×</button></div><div class="preset-bar"><select id="xPresetSelect" aria-label="X 批量发布预设"><option value="">载入已保存预设…</option></select><button type="button" id="xPresetSave">保存当前为预设</button><button type="button" id="xPresetDelete" class="danger" disabled>删除预设</button></div><label>发布类型<select id="batchMode"><option value="video">视频和文案</option><option value="text">仅文案</option></select></label>
 <div id="batchTextOnly" hidden><label>直接粘贴文案<textarea id="batchPastedText" rows="5" placeholder="一条文案可用于全部所选窗口；多条请用单独一行 === 分隔"></textarea></label></div>
-<div class="batch-picker" id="batchVideoPicker"><label for="batchFolder">视频文件夹<input id="batchFolder" readonly placeholder="尚未选择"></label><button type="button" id="pickBatchFolder">选择文件夹</button></div><div class="batch-picker"><label for="batchTexts">文案 TXT 文件<input id="batchTexts" readonly placeholder="尚未选择"></label><button type="button" id="pickBatchTexts">选择 TXT 文件</button></div><label>或在本批生成文案<textarea id="batchTemplate" rows="3" placeholder="粘贴含 📷六位数字📷 的原文"></textarea></label><button id="batchGenerate">按已选窗口数量生成</button><p id="batchCaptionStatus" role="status"></p><p>每条文案之间用单独一行 === 分隔，保留条目内换行。只读取文件夹内的视频，不递归子目录。</p><p>视频文件名自然排序 → 文案顺序 → 窗口序号从小到大。</p><label><input type="checkbox" id="batchSelectAll"> 全选窗口</label><div id="batchProfiles"></div><button id="batchPreview">检查数量并预览配对</button><div id="batchRows"></div><p id="batchInfo" role="status"></p><button id="batchDraft" disabled>整批保存为草稿</button><button id="batchRun" class="primary" disabled>创建并立即执行整批任务</button></dialog><dialog id="windowsDialog"><form id="windowForm"><div class="dialog-head"><h2 id="windowFormTitle">新建窗口</h2><button type="button" id="windowsClose" aria-label="关闭">×</button></div><div id="windowTargets" class="summary"></div><label id="namesField">新建窗口名称（每行一个，单个或批量）<textarea id="windowNames" rows="3"></textarea></label><label>SOCKS5 代理（每行一个，整项留空表示不修改）<textarea id="windowProxies" rows="3" autocomplete="off" placeholder="IP|端口|账号|密码|2026-12-06 21:57:26"></textarea></label><label id="tokensField">X 登录信息（每行一条，留空表示不修改）<textarea id="windowTokens" rows="3" autocomplete="off" spellcheck="false" placeholder="账号-密码-2FA-token"></textarea><button id="openLoginExtractor" type="button">从卡密提取登录信息</button></label><p>选中窗口按序号升序，与代理、token 按行配对。用户名、密码和 2FA 保存在本机，token 用于比特窗口登录。修改代理或 token 会先关闭已打开的对应窗口。</p><label id="remarkField">备注（创建或修改单个窗口时使用）<textarea id="windowRemark" rows="2"></textarea></label><div class="dialog-actions"><button type="button" id="windowCancel">取消</button><button class="primary" type="submit" id="windowSubmit">保存配置</button></div></form></dialog><dialog id="loginExtractor"><form method="dialog">
+<div class="batch-picker" id="batchVideoPicker"><label for="batchFolder">视频文件夹<input id="batchFolder" readonly placeholder="尚未选择"></label><button type="button" id="pickBatchFolder">选择文件夹</button></div><div class="batch-picker"><label for="batchTexts">文案 TXT 文件<input id="batchTexts" readonly placeholder="尚未选择"></label><button type="button" id="pickBatchTexts">选择 TXT 文件</button></div><label>或在本批生成文案<textarea id="batchTemplate" rows="3" placeholder="粘贴含 📷六位数字📷 的原文"></textarea></label><button id="batchGenerate">按已选窗口数量生成</button><p id="batchCaptionStatus" role="status"></p><p>每条文案之间用单独一行 === 分隔，保留条目内换行。只读取文件夹内的视频，不递归子目录。</p><p>视频文件名自然排序 → 文案顺序 → 窗口序号从小到大。</p><label><input type="checkbox" id="batchSelectAll"> 全选窗口</label><div id="batchProfiles"></div><button id="batchPreview">检查数量并预览配对</button><div id="batchRows"></div><p id="batchInfo" role="status"></p><button id="batchDraft" disabled>整批保存为草稿</button><button id="batchRun" class="primary" disabled>创建并立即执行整批任务</button></dialog><dialog id="windowsDialog"><form id="windowForm"><div class="dialog-head"><h2 id="windowFormTitle">新建窗口</h2><button type="button" id="windowsClose" aria-label="关闭">×</button></div><div id="windowTargets" class="summary"></div><div id="driverFields"><label>浏览器驱动<select id="windowDriver"><option value="local_chrome">自建 Chrome（免费 · 独立目录 + 代理桥）</option><option value="bitbrowser">比特浏览器</option></select></label><div id="localFields" class="columns"><label>浏览器语言<select id="windowLanguage"><option value="zh-CN">简体中文 zh-CN</option><option value="zh-TW">繁体中文 zh-TW</option><option value="en-US">English en-US</option><option value="ja-JP">日本語 ja-JP</option></select></label><label>时区（可选，自动化会话生效）<input id="windowTimezone" autocomplete="off" placeholder="如 America/New_York，留空跟随系统"></label></div></div><label id="namesField">新建窗口名称（每行一个，单个或批量）<textarea id="windowNames" rows="3"></textarea></label><label>SOCKS5 代理（每行一个，整项留空表示不修改）<textarea id="windowProxies" rows="3" autocomplete="off" placeholder="IP|端口|账号|密码|2026-12-06 21:57:26"></textarea></label><label id="tokensField">X 登录信息（每行一条，留空表示不修改）<textarea id="windowTokens" rows="3" autocomplete="off" spellcheck="false" placeholder="账号-密码-2FA-token"></textarea><button id="openLoginExtractor" type="button">从卡密提取登录信息</button></label><p>选中窗口按序号升序，与代理、token 按行配对。用户名、密码和 2FA 保存在本机，token 用于比特窗口登录。修改代理或 token 会先关闭已打开的对应窗口。</p><label id="remarkField">备注（创建或修改单个窗口时使用）<textarea id="windowRemark" rows="2"></textarea></label><div class="dialog-actions"><button type="button" id="windowCancel">取消</button><button class="primary" type="submit" id="windowSubmit">保存配置</button></div></form></dialog><dialog id="loginExtractor"><form method="dialog">
 <div class="dialog-head"><h2>提取登录信息</h2><button aria-label="关闭">×</button></div>
 <label>选择卡密 TXT<input id="loginCardFile" type="file" accept=".txt,text/plain"></label>
 <label>卡密原文<textarea id="loginCardText" rows="8" autocomplete="off" spellcheck="false" placeholder="也可以直接粘贴卡密，每行一条"></textarea></label>
@@ -94,7 +150,7 @@
 <option value="ready">可使用</option>
 <option value="delete">待删除</option>
 </select></label>
-<button type="button" id="manualCheckOpen">打开比特窗口</button>
+<button type="button" id="manualCheckOpen">打开窗口</button>
 <p id="manualCheckStatus" role="status"></p>
 <div class="dialog-actions"><button>取消</button><button type="button" class="primary" id="manualCheckConfirm">保存检测结果</button></div>
 </form>
@@ -108,4 +164,17 @@
 <button type="button" id="importCredentials">导入并补齐</button>
 <p id="credentialStatus" role="status"></p>
 </form>
+</dialog><dialog id="hotRulesDialog">
+<div class="dialog-head"><h2>热点采集规则</h2><button type="button" id="hotRulesClose" aria-label="关闭">×</button></div>
+<p>关键词规则搜索对应平台的热门内容；对标博主规则抓取博主最新作品。X、抖音规则需要先在「策略与设置」指定采集窗口；微博优先走免登录接口。</p>
+<form id="hotRuleForm" class="rule-form">
+<label>平台<select id="rulePlatform"><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="weibo">微博</option></select></label>
+<label>类型<select id="ruleMode"><option value="keyword">关键词</option><option value="account">对标博主</option></select></label>
+<label class="rule-target">关键词 / 博主<input id="ruleTarget" maxlength="200" required placeholder="关键词，或 @用户名 / 主页链接"></label>
+<label>分类<input id="ruleCategory" list="ruleCategories" maxlength="20" required placeholder="漫剧"><datalist id="ruleCategories"></datalist></label>
+<label>最低点赞<input id="ruleMinLikes" type="number" min="0" step="1" value="0"></label>
+<button type="submit" class="primary">添加规则</button>
+</form>
+<p id="ruleStatus" role="status"></p>
+<div class="table-wrap"><table class="rule-table"><thead><tr><th>平台</th><th>类型</th><th>目标</th><th>分类</th><th>最低点赞</th><th>启用</th><th>最近结果</th><th></th></tr></thead><tbody id="hotRuleRows"></tbody></table></div>
 </dialog><div id="toast" role="status" aria-live="polite"></div></body></html>

@@ -359,8 +359,8 @@ def upload_row(page, source):
 
 def publish(publisher, task):
     from playwright.sync_api import sync_playwright
-    from window_manager import browser_debug_endpoint, close_window_tabs
-    from worker import bit
+    import drivers
+    from window_manager import close_window_tabs
 
     tid, pid = task['id'], task['profile_id']
     settings = store.get_settings()
@@ -381,12 +381,12 @@ def publish(publisher, task):
         cover = json.loads(task['bili_options']).get('cover')
         cover_data = checked_cover_bytes(cover) if cover else None
         with sync_playwright() as pw:
-            set_stage('打开比特浏览器窗口')
+            set_stage('打开浏览器窗口')
             for attempt in range(3):
-                endpoint = browser_debug_endpoint(bit('/browser/open', {'id': pid}))
+                endpoint = drivers.open_endpoint(pid)
                 try:
                     browser = pw.chromium.connect_over_cdp(endpoint, is_local=True, timeout=30000)
-                    page = browser.contexts[0].new_page()
+                    page = drivers.new_page(browser, pid)
                     break
                 except Exception:
                     if attempt == 2:
@@ -463,7 +463,7 @@ def publish(publisher, task):
             humanize.human_sleep(random.uniform(2.0, 4.5))
         try:
             close_window_tabs(pid, keep_url=HOME_URL)
-            bit('/browser/close', {'id': pid})
+            drivers.close(pid)
         except Exception:
             store.update(tid, 'success', '投稿成功，标签页整理或关窗未完成。', url)
     except SubmissionRejected as exc:

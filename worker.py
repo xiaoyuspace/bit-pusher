@@ -8,8 +8,7 @@ import urllib.request
 from urllib.parse import urlparse
 import humanize
 import store
-
-API = 'http://127.0.0.1:54345'
+from drivers.bitbrowser import API, bit  # noqa: F401  兼容旧代码 from worker import bit
 
 # X uses the attachment status label for the upload phase.
 ATTACHMENT_READY = re.compile(
@@ -35,32 +34,11 @@ ATTACHMENT_ERROR = re.compile(
 )
 
 
-def bit(path, body):
-    req = urllib.request.Request(API + path, json.dumps(body).encode(), {'Content-Type':'application/json'})
-    # Local API must never be routed through an environment HTTP proxy.
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=60) as r:
-        data = json.load(r)
-    if data.get('success') is not True:
-        raise RuntimeError('比特浏览器 API 失败：' + str(data.get('msg') or '请检查客户端状态')[:200])
-    return data.get('data') or {}
-
-
 def profiles():
-    result = []
-    seen = set()
-    for page in range(100):
-        data = bit('/browser/list', {'page':page,'pageSize':100})
-        rows = data.get('list', [])
-        fresh = [r for r in rows if r.get('id') not in seen]
-        for row in fresh:
-            seen.add(row['id'])
-            result.append({**{k:row.get(k) for k in ('id','name','seq')},
-                           'proxy_ip': (row.get('host') or '') if row.get('proxyType') != 'noproxy' else '',
-                           'proxy_user': (row.get('proxyUserName') or '') if row.get('proxyType') != 'noproxy' else '',
-                           'remark': row.get('remark') or ''})
-        if not fresh or len(result) >= int(data.get('totalNum', len(result))):
-            return result
-    raise RuntimeError('窗口分页超出限制。')
+    """合并比特浏览器与自建 Chrome 窗口；比特浏览器离线时仍返回自建窗口。"""
+    import drivers
+
+    return drivers.list_profiles()
 
 
 def post_result(payload, expected_text, expect_video=True):
@@ -96,6 +74,14 @@ def rejection_reason(payload):
 
 class AutoPublishBlocked(ValueError):
     pass
+
+
+def _hotspot_busy():
+    try:
+        import hotspot
+        return hotspot.busy_profiles
+    except Exception:
+        return set()
 
 
 class AccountUnavailable(AutoPublishBlocked):
@@ -363,7 +349,7 @@ class Publisher:
                 "SELECT profile_id FROM tasks WHERE id=? OR state IN ('queued','preparing','uploading','submitting')",
                 (self.current,),
             )}
-        return reserved | {pid for pid, (_, timer) in self.closing.items() if timer.is_alive()}
+        return reserved | {pid for pid, (_, timer) in self.closing.items() if timer.is_alive()} | set(_hotspot_busy())
 
     def run(self, ids):
         with self.lock:
@@ -371,6 +357,8 @@ class Publisher:
             tasks = [store.get(i) for i in (ids or [])]
             profile_ids = [t['profile_id'] for t in tasks]
             wm.require_unmanaged(profile_ids)
+            if set(_hotspot_busy()).intersection(profile_ids):
+                raise ValueError('所选窗口正在采集热点，请等待采集结束后再发布。')
             x_ids = [t['profile_id'] for t in tasks if t['platform'] == 'x']
             if x_ids:
                 wm.require_ready(x_ids)
@@ -482,21 +470,16 @@ class Publisher:
                 if digest != task['file_hash']:
                     raise ValueError('视频文件在创建任务后发生变化，请重新创建任务。')
             from playwright.sync_api import sync_playwright
+            import drivers
             with sync_playwright() as p:
-                set_stage('打开比特浏览器窗口')
-                opened = bit('/browser/open', {'id':task['profile_id']})
-                endpoint = opened.get('ws')
-                if not endpoint:
-                    endpoint = 'http://' + str(opened.get('http',''))
-                parsed = urlparse(endpoint)
-                if parsed.hostname not in ('127.0.0.1','localhost','::1') or parsed.scheme not in ('http','ws'):
-                    raise RuntimeError('比特浏览器未返回有效的本机调试地址。')
+                set_stage('打开浏览器窗口')
+                endpoint = drivers.open_endpoint(task['profile_id'])
                 set_stage('连接浏览器调试接口')
                 browser = p.chromium.connect_over_cdp(endpoint, timeout=30000, is_local=True)
                 if not browser.contexts:
                     raise RuntimeError('浏览器没有可用上下文。')
                 set_stage('创建发帖标签页')
-                page = browser.contexts[0].new_page()
+                page = drivers.new_page(browser, task['profile_id'])
                 page.set_default_timeout(20000)
                 self.checkpoint()
                 entered_composer = False

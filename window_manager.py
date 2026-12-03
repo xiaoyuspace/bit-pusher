@@ -6,7 +6,9 @@ import time
 import threading
 from datetime import datetime
 from urllib.parse import urlparse
+import drivers
 import store
+from drivers.bitbrowser import browser_debug_endpoint, token_cookie_patch  # noqa: F401  兼容旧导入
 
 operation_lock = threading.Lock()
 managed_profiles = None
@@ -102,6 +104,8 @@ def import_credentials(records):
             raise ValueError('凭据文件中的账号记录无效。')
 
     available = {profile['id'] for profile in profiles()}
+    if drivers.status.get('bit_online') is False and any(not drivers.is_local(pid) for pid in records):
+        raise ValueError('比特浏览器未连接，无法核对比特窗口。请启动比特浏览器后再导入。')
     counts = dict(imported=0, existing=0, missing=0)
     init()
     with store.connect() as db:
@@ -233,53 +237,22 @@ def check_own_post(page):
     raise PostCheckIncomplete('作品详情未正常加载，暂无法确认冻结状态，请重试检测。')
 
 
-def token_cookie_patch(token, detail):
-    cookies = detail.get('cookie') or []
-    if isinstance(cookies, str):
-        cookies = json.loads(cookies)
-    if not isinstance(cookies, list) or any(not isinstance(c, dict) for c in cookies):
-        raise ValueError('窗口 Cookie 格式异常，未修改。')
-    cookies = [c for c in cookies if not (
-        c.get('name') == 'auth_token' and str(c.get('domain', '')).lstrip('.').lower() == 'x.com'
-    )]
-    cookies.append(dict(name='auth_token',value=token,domain='.x.com',path='/',secure=True,httpOnly=True,expirationDate=time.time()+86400*365))
-    return {
-        'cookie': json.dumps(cookies),
-        'clearCookiesBeforeLaunch': False,
-    }
-
-
-def save_token(pid, token, detail):
-    from worker import bit
-
+def save_token(pid, token, detail=None):
     # Verify login after loading the saved profile, as on a later reopen.
-    bit('/browser/update/partial', {
-        'ids': [pid],
-        'browserFingerPrint': {},
-        **token_cookie_patch(token, detail),
-    })
-
-
-def browser_debug_endpoint(opened):
-    endpoint = opened.get('ws') or 'http://' + opened.get('http', '')
-    parsed = urlparse(endpoint)
-    if parsed.hostname not in ('127.0.0.1', 'localhost', '::1') or parsed.scheme not in ('http', 'ws'):
-        raise ValueError('无效本机调试地址')
-    return endpoint
+    drivers.driver_for(pid).update(pid, token=token)
 
 
 def close_window_tabs(pid, keep_url=None):
     from playwright.sync_api import sync_playwright
-    from worker import bit
 
     with sync_playwright() as pw:
-        endpoint = browser_debug_endpoint(bit('/browser/open', {'id': pid}))
+        endpoint = drivers.open_endpoint(pid)
         browser = pw.chromium.connect_over_cdp(endpoint, is_local=True, timeout=30000)
         old_pages = [page for context in browser.contexts for page in context.pages]
         keep = next((page for page in old_pages if page.url == keep_url), None)
         if keep is None:
             # Keep Chromium open while closing the old tabs.
-            keep = browser.contexts[0].new_page()
+            keep = drivers.new_page(browser, pid)
             if keep_url:
                 keep.goto(keep_url, wait_until='commit', timeout=15000)
         for page in old_pages:
@@ -290,43 +263,45 @@ def close_window_tabs(pid, keep_url=None):
 
 
 def close_window_on_home(pid):
-    from worker import bit
-
-    if bit('/browser/pids/alive', {'ids': [pid]}).get(pid):
+    if drivers.is_alive(pid):
         close_window_tabs(pid, keep_url='https://x.com/home')
-        bit('/browser/close', {'id': pid})
+        drivers.close(pid)
 
 
 def clear_window_data(pid):
-    from worker import bit
-
     deadline = time.monotonic() + 15
-    while bit('/browser/pids/alive', {'ids': [pid]}).get(pid):
+    while drivers.is_alive(pid):
         if time.monotonic() >= deadline:
             raise TimeoutError('窗口未关闭')
         time.sleep(0.25)
-    bit('/cache/clear', {'ids': [pid]})
-    bit('/browser/cookies/clear', {'browserId': pid, 'saveSynced': False})
+    drivers.driver_for(pid).clear_data(pid)
+
+
+def _has_socks_proxy(detail):
+    return bool(detail.get('host') and detail.get('port') and detail.get('proxyType') == 'socks5')
 
 
 def inspect_window(pid, token=''):
-    from worker import bit,check_access,handle_known_prompts,AccountUnavailable
-    detail = bit('/browser/detail',{'id':pid})
-    if token:
+    from worker import check_access,handle_known_prompts,AccountUnavailable
+    detail = drivers.driver_for(pid).detail(pid)
+    local = drivers.is_local(pid)
+    if token and (_has_socks_proxy(detail) or not local):
         save_token(pid, token, detail)
-    if not detail.get('host') or not detail.get('port') or detail.get('proxyType')!='socks5':
-        mark(pid,'pending','token 已保存至比特窗口，请配置 SOCKS5 代理后检测登录。' if token else '请先配置 SOCKS5 代理。')
+    if not _has_socks_proxy(detail):
+        if local:
+            message = '自建 Chrome 窗口需先配置 SOCKS5 代理，才能写入 X 登录信息并检测。' if token else '请先配置 SOCKS5 代理。'
+        else:
+            message = 'token 已保存至比特窗口，请配置 SOCKS5 代理后检测登录。' if token else '请先配置 SOCKS5 代理。'
+        mark(pid,'pending',message)
         return
     from playwright.sync_api import sync_playwright
 
     page = None
     try:
         with sync_playwright() as pw:
-            opened=bit('/browser/open',{'id':pid})
-            endpoint=browser_debug_endpoint(opened)
+            endpoint=drivers.open_endpoint(pid)
             browser=pw.chromium.connect_over_cdp(endpoint,is_local=True,timeout=30000)
-            context=browser.contexts[0]
-            page=context.new_page()
+            page=drivers.new_page(browser, pid)
             try:
                 # The composer mask intercepts Cookie banner clicks on fresh profiles.
                 check_own_post(page)
@@ -369,14 +344,14 @@ def inspect_window(pid, token=''):
 
 def browse_window(pid, minutes):
     from playwright.sync_api import sync_playwright
-    from worker import bit, check_access, AccountUnavailable, LoginRequired
+    from worker import check_access, AccountUnavailable, LoginRequired
 
-    opened_here = not bit('/browser/pids/alive', {'ids': [pid]}).get(pid)
-    opened = bit('/browser/open', {'id': pid})
+    opened_here = not drivers.is_alive(pid)
+    endpoint = drivers.open_endpoint(pid)
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.connect_over_cdp(browser_debug_endpoint(opened), is_local=True, timeout=15000)
-            page = browser.contexts[0].new_page()
+            browser = pw.chromium.connect_over_cdp(endpoint, is_local=True, timeout=15000)
+            page = drivers.new_page(browser, pid)
             try:
                 page.goto('https://x.com/home', wait_until='domcontentloaded', timeout=15000)
                 check_access(page)
@@ -397,7 +372,7 @@ def browse_window(pid, minutes):
         return '浏览已停止：请手动检查登录、账号状态或安全验证。'
     finally:
         if opened_here:
-            bit('/browser/close', {'id': pid})
+            drivers.close(pid)
 
 
 def stop_browsing():
@@ -452,7 +427,7 @@ def release_management():
 
 def manual_check(body):
     global managed_profiles
-    from worker import bit, profiles, publisher
+    from worker import profiles, publisher
 
     pid = body.get('id')
     action = body.get('action')
@@ -483,7 +458,7 @@ def manual_check(body):
         managed_profiles = ids
     try:
         if action == 'open':
-            bit('/browser/open', {'id': pid})
+            drivers.open_endpoint(pid)
             return
         if not ids.issubset(profile['id'] for profile in profiles()):
             raise ValueError('有窗口已不存在，请刷新列表。')
@@ -498,12 +473,49 @@ def manual_check(body):
         release_management()
 
 
+def create_options(body):
+    kind = body.get('driver') or 'bitbrowser'
+    if kind not in drivers.DRIVERS:
+        raise ValueError('浏览器驱动类型无效。')
+    language = body.get('language') or 'zh-CN'
+    timezone = str(body.get('timezone') or '').strip()
+    if kind == 'local_chrome':
+        from drivers.local_chrome import validate_locale
+        validate_locale(language, timezone)
+    return {'driver': kind, 'language': language, 'timezone': timezone}
+
+
+def proxy_exit_ip(pid):
+    """经窗口所配置的上游 SOCKS5 访问检测服务，返回代理出口 IP。"""
+    from drivers.proxy_bridge import probe_exit_ip
+
+    if not isinstance(pid, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', pid):
+        raise ValueError('窗口编号无效。')
+    upstream = None
+    if drivers.is_local(pid):
+        upstream = drivers.LOCAL.proxy_of(pid)
+    else:
+        init()
+        with store.connect() as db:
+            row = db.execute('SELECT line FROM window_proxies WHERE id=?', (pid,)).fetchone()
+        if row:
+            host, port, username, password, _ = row['line'].split('|')
+            upstream = (host.strip(), int(port), username, password)
+    if not upstream:
+        raise ValueError('该窗口没有可检测的代理账密记录。比特窗口需先在本工具中配置过代理。')
+    try:
+        return probe_exit_ip(upstream)
+    except Exception as exc:
+        raise ValueError('代理检测失败：' + (str(exc)[:120] or type(exc).__name__)) from None
+
+
 def start(body):
     global managed_profiles
     from worker import publisher
 
     args = prepare(body)
     action, ids, *_ = args
+    create_opts = create_options(body) if action == 'create' else None
     minutes = body.get('minutes', 2)
     if action == 'browse' and (type(minutes) is not int or not 1 <= minutes <= 15):
         raise ValueError('每个窗口的浏览时长须为 1–15 分钟。')
@@ -519,7 +531,7 @@ def start(body):
                        run_id=str(time.time_ns()), deleted_proxies=[], current=None)
             if action == 'browse':
                 browse_stop.clear()
-            threading.Thread(target=perform,args=args,kwargs={'minutes': minutes},daemon=True).start()
+            threading.Thread(target=perform,args=args,kwargs={'minutes': minutes, 'create_opts': create_opts},daemon=True).start()
         except Exception:
             job['running'] = False
             release_management()
@@ -537,12 +549,11 @@ def detect_windows(ids, tokens):
                 future.result()
                 message = state(pid)['reason']
             except Exception:
-                message = '检测失败，请检查比特浏览器或重试。'
+                message = '检测失败，请检查浏览器或重试。'
             job['results'].append({'id': pid, 'name': pid, 'message': message})
 
 
-def perform(action,ids,names,patches,tokens,remark,minutes=2):
-    from worker import bit
+def perform(action,ids,names,patches,tokens,remark,minutes=2,create_opts=None):
     try:
         if action == 'detect':
             detect_windows(ids, tokens)
@@ -556,38 +567,48 @@ def perform(action,ids,names,patches,tokens,remark,minutes=2):
                     try:
                         message = browse_window(pid, minutes)
                     except Exception:
-                        message = '浏览未完成，请检查比特窗口、登录状态和网络。'
+                        message = '浏览未完成，请检查浏览器窗口、登录状态和网络。'
                 job['results'].append({'id': pid, 'message': message})
             return
         for index in range(len(names) if action=='create' else len(ids)):
             pid=None if action=='create' else ids[index]
             account, token = tokens[index] if tokens else (None, '')
-            failure = '操作失败，请检查比特浏览器、窗口状态和输入；未输出凭据。'
+            failure = '操作失败，请检查浏览器、窗口状态和输入；未输出凭据。'
             try:
                 if action=='create':
-                    result=bit('/browser/update',dict(name=names[index],platform='https://x.com',platformIcon='x.com',url='https://x.com/home',remark=remark,browserFingerPrint={},**(patches[index][1] if patches else {})))
-                    pid=result['id']
+                    opts = create_opts or {'driver': 'bitbrowser'}
+                    driver = drivers.get(opts['driver'])
+                    proxy_patch = patches[index][1] if patches else None
+                    if driver is drivers.LOCAL and token and not proxy_patch:
+                        failure = '自建 Chrome 窗口写入 X 登录信息前需先填写 SOCKS5 代理。'
+                        raise ValueError(failure)
+                    if driver is drivers.LOCAL:
+                        failure = '创建自建 Chrome 窗口失败，请检查语言、时区和代理格式。'
+                    pid = driver.create(names[index], remark, proxy_patch,
+                                        language=opts.get('language', 'zh-CN'), timezone=opts.get('timezone', ''))
                     mark(pid, 'ready', '窗口已创建，默认可使用。')
                     if patches:
                         save_proxy(pid, patches[index][0])
                     if token:
-                        save_token(pid, token, bit('/browser/detail', {'id': pid}))
+                        failure = '窗口已创建，但写入 X 登录信息失败，请在「配置」中重新提交。'
+                        save_token(pid, token)
                         save_account(pid, account)
                 elif action=='delete':
+                    driver = drivers.driver_for(pid)
                     with store.connect() as db:
                         saved = db.execute('SELECT line FROM window_proxies WHERE id=?', (pid,)).fetchone()
                     if saved:
                         line = saved['line']
                     else:
-                        detail = bit('/browser/detail', {'id': pid})
+                        detail = driver.detail(pid)
                         # BitBrowser may return an encoded password for an existing profile.
                         line = '|'.join(str(detail.get(field) or '') for field in
                                         ('host', 'port', 'proxyUserName')) + '||'
                         if not detail.get('host') or detail.get('proxyType') == 'noproxy':
                             line = ''
-                    if bit('/browser/pids/alive',{'ids':[pid]}).get(pid):
-                        bit('/browser/close',{'id':pid})
-                    bit('/browser/delete',{'id':pid})
+                    if driver.is_alive(pid):
+                        driver.close(pid)
+                    driver.delete(pid)
                     if line:
                         job['deleted_proxies'].append(line)
                     with store.connect() as db:
@@ -595,29 +616,26 @@ def perform(action,ids,names,patches,tokens,remark,minutes=2):
                         db.execute('DELETE FROM window_accounts WHERE id=?', (pid,))
                         db.execute('DELETE FROM windows WHERE id=?',(pid,))
                 elif action in ('configure','edit'):
+                    driver = drivers.driver_for(pid)
                     replace_account = action == 'configure' and bool(patches and token)
                     if patches or tokens:
                         mark(pid,'pending','配置已开始，等待重新检测。')
                         # Close before saving so a running session cannot overwrite the new settings.
-                        if bit('/browser/pids/alive',{'ids':[pid]}).get(pid):
+                        if driver.is_alive(pid):
                             if replace_account:
-                                failure = '关闭旧标签页失败，请关闭该比特窗口后重新提交代理和登录信息。'
+                                failure = '关闭旧标签页失败，请关闭该浏览器窗口后重新提交代理和登录信息。'
                                 close_window_tabs(pid)
-                                failure = '关闭比特窗口失败，请关闭后重新提交代理和登录信息。'
-                            bit('/browser/close',{'id':pid})
-                    patch={'ids':[pid],'browserFingerPrint':{}}
-                    if patches:
-                        patch.update(patches[index][1])
-                    if action=='edit':
-                        patch['remark']=remark
+                                failure = '关闭浏览器窗口失败，请关闭后重新提交代理和登录信息。'
+                            driver.close(pid)
                     if replace_account:
-                        failure = '清空窗口数据失败。请确认窗口已关闭、比特浏览器支持清理接口，再重新提交代理和登录信息。'
+                        failure = '清空窗口数据失败。请确认窗口已关闭、浏览器支持清理接口，再重新提交代理和登录信息。'
                         clear_window_data(pid)
-                        patch.update(token_cookie_patch(token, {}))
-                        # Synced tabs and configured startup URLs can restore old pages.
-                        patch.update(syncTabs=False, url='https://x.com/home')
                         failure = '旧窗口数据已清空，但保存新配置未完成。请重新提交代理和登录信息。'
-                    bit('/browser/update/partial',patch)
+                    driver.update(pid,
+                                  proxy=patches[index][1] if patches else None,
+                                  remark=remark if action == 'edit' else None,
+                                  token=token if replace_account else None,
+                                  fresh_session=replace_account)
                     if replace_account:
                         with store.connect() as db:
                             db.execute('INSERT OR REPLACE INTO window_proxies VALUES (?,?)', (pid, patches[index][0]))
