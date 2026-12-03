@@ -76,3 +76,34 @@ header .connection p { overflow-wrap: anywhere; }
   #tasksPage .panel-head .actions { flex-wrap: wrap; }
   .bili-options { grid-template-columns: 1fr; }
 }
+.humanize-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 20px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px 18px;
+  margin: 0 0 18px;
+  font-size: 12px;
+  color: #5b6a82;
+}
+.humanize-group { display: flex; align-items: center; gap: 10px; }
+.humanize-label { font-weight: 600; color: var(--ink); white-space: nowrap; }
+.humanize-bar select { font-size: 12px; padding: 6px 10px; }
+.humanize-toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+.humanize-activity { margin-left: auto; color: var(--blue); font-weight: 500; }
+.preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  background: #f6f8fc;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+}
+.preset-bar select { flex: 1; min-width: 180px; padding: 7px 10px; font-size: 12px; }
+.preset-bar button { padding: 7px 11px; font-size: 12px; }

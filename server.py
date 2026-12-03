@@ -10,11 +10,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 import store
 import batch
+import platforms
 import window_manager as wm
 import window_sync
 from worker import profiles, publisher
 
-VERSION = '2026-11-26-bili-cover-folder'
+VERSION = '2026-12-03-humanize-presets'
 PORT = 8766
 TOKEN = secrets.token_urlsafe(32)
 PICKER_LOCK = Lock()
@@ -83,11 +84,16 @@ class Handler(BaseHTTPRequestHandler):
                 activity = publisher.activity
                 closing_tasks = publisher.closing_task_ids()
                 reserved_profiles = sorted(publisher.reserved_profiles())
-            return self.send({'version':VERSION,'batch_manual_check':True,'editable_batch':True,'text_only_batch':True,'bili_batch_options':True,'bili_cover_folder':True,
+            return self.send({'version':VERSION,'batch_manual_check':True,'editable_batch':True,'text_only_batch':True,'bili_batch_options':True,'bili_cover_folder':True,'humanize':True,
                               'pid':os.getpid(),'token':TOKEN,'tasks':store.tasks(),
                               'running':running,'current':current,'activity':activity,
                               'closing_tasks':closing_tasks,'reserved_profiles':reserved_profiles,'window_job':wm.job,
-                              'window_sync':window_sync.status,'window_sync_revision':window_sync.revision})
+                              'window_sync':window_sync.status,'window_sync_revision':window_sync.revision,
+                              'settings':store.get_settings(),'presets':store.list_presets(),'platforms':platforms.list_platforms()})
+        if path == '/api/settings':
+            return self.send({'settings':store.get_settings()})
+        if path == '/api/presets':
+            return self.send({'presets':store.list_presets()})
         if path == '/api/profiles':
             try:
                 return self.send({'profiles':wm.listing()})
@@ -110,6 +116,14 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 <= size <= limit:
                 raise ValueError('请求过大。')
             body = json.loads(self.rfile.read(size) or b'{}')
+            if self.path == '/api/settings':
+                return self.send({'settings': store.update_settings(body)})
+            if self.path == '/api/presets/save':
+                preset = store.save_preset(body.get('platform'), body.get('name'), body.get('data'))
+                return self.send({'preset': preset, 'presets': store.list_presets()})
+            if self.path == '/api/presets/delete':
+                store.delete_preset(body.get('id'))
+                return self.send({'ok': True, 'presets': store.list_presets()})
             if self.path == '/api/windows/credentials/export':
                 return self.send({'records': wm.export_credentials()})
             if self.path == '/api/windows/credentials/import':

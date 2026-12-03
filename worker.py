@@ -1,10 +1,12 @@
 """BitBrowser Local API + normal X web composer; no credentials exported."""
 import json
+import random
 import re
 import threading
 import time
 import urllib.request
 from urllib.parse import urlparse
+import humanize
 import store
 
 API = 'http://127.0.0.1:54345'
@@ -289,12 +291,14 @@ def check_access(page):
         raise LoginRequired('无法自动发帖：该窗口未登录 X，请先手动登录。')
 
 
-def like_published_post(page, url):
+def like_published_post(page, url, pace=None):
     """Like only the permalink returned by the successful publishing request."""
     match = re.fullmatch(r'https://x\.com/i/status/([0-9]+)', url)
     if not match:
         raise ValueError('发布成功链接格式异常。')
+    pace = pace or humanize.get_pace()
     post_id = match.group(1)
+    humanize.human_sleep(random.uniform(*pace.x_post_like_delay))
     page.goto(url, wait_until='domcontentloaded', timeout=30000)
     if urlparse(page.url).hostname not in ('x.com', 'www.x.com'):
         raise ValueError('帖子详情页不在 X。')
@@ -308,8 +312,9 @@ def like_published_post(page, url):
     if unlike.is_visible():
         return
     handle_known_prompts(page)
+    humanize.pause_step(pace, scale=0.8)
     if not unlike.is_visible():
-        like.click(timeout=10000)
+        humanize.human_click(page, like, pace, timeout=10000)
     unlike.wait_for(state='visible', timeout=10000)
 
 
@@ -401,11 +406,29 @@ class Publisher:
             raise InterruptedError('已停止，尚未点击发布。')
 
     def loop(self):
+        executed_any = False
         try:
             while not self.stop_event.is_set():
+                if executed_any and any(t['state'] == 'queued' for t in store.tasks()):
+                    settings = store.get_settings()
+                    if settings.get('queue_cooldown', True):
+                        pace = humanize.get_pace(settings.get('humanize_pace'))
+                        cooldown = random.uniform(*pace.queue_cooldown)
+                        self.activity = {
+                            'id': None,
+                            'label': f'任务间拟人冷却（约 {int(round(cooldown))} 秒）',
+                            'since': time.time(),
+                        }
+                        try:
+                            humanize.human_sleep(cooldown, checkpoint=self.checkpoint)
+                        except InterruptedError:
+                            break
+                        finally:
+                            self.activity = None
                 task = store.claim()
                 if not task:
                     break
+                executed_any = True
                 self.current = task['id']
                 self.execute(task)
                 self.current = None
@@ -427,11 +450,14 @@ class Publisher:
                     self.thread.start()
 
     def execute(self, task, prepare_only=False):
+        from platforms import get_adapter
+
+        get_adapter(task['platform']).publish(self, task, prepare_only=prepare_only)
+
+    def execute_x(self, task, prepare_only=False):
         tid = task['id']
-        if task['platform'] == 'bilibili':
-            from bilibili import publish
-            publish(self, task)
-            return
+        settings = store.get_settings()
+        pace = humanize.get_pace(settings.get('humanize_pace'))
         submitted = False
         page = None
         stage = None
@@ -473,13 +499,45 @@ class Publisher:
                 page = browser.contexts[0].new_page()
                 page.set_default_timeout(20000)
                 self.checkpoint()
-                set_stage('加载发帖页面')
-                try:
-                    page.goto('https://x.com/compose/post', wait_until='domcontentloaded', timeout=60000)
-                except Exception:
-                    check_access(page)
-                    # X can interrupt navigation with a client-side redirect.
-                    # The loop below waits for the composer and checks access again.
+                entered_composer = False
+                if settings.get('x_pre_browse', True) and not prepare_only:
+                    set_stage('首页轻浏览（拟人热身）')
+                    try:
+                        page.goto('https://x.com/home', wait_until='domcontentloaded', timeout=60000)
+                    except Exception:
+                        check_access(page)
+                    browse_deadline = time.monotonic() + 15
+                    home_ready = False
+                    while time.monotonic() < browse_deadline:
+                        self.checkpoint()
+                        check_access(page)
+                        handle_known_prompts(page)
+                        if page.get_by_test_id('SideNav_NewTweet_Button').count() == 1 and page.get_by_test_id('SideNav_NewTweet_Button').is_visible():
+                            home_ready = True
+                            break
+                        page.wait_for_timeout(500)
+                    if home_ready:
+                        browse_end = time.monotonic() + random.uniform(*pace.x_browse_seconds)
+                        humanize.human_scroll(page, pace, checkpoint=self.checkpoint)
+                        remaining = browse_end - time.monotonic()
+                        if remaining > 0:
+                            humanize.human_sleep(min(remaining, 4.0), checkpoint=self.checkpoint)
+                        compose_btn = page.get_by_test_id('SideNav_NewTweet_Button')
+                        if compose_btn.count() == 1 and compose_btn.is_visible():
+                            set_stage('点击发帖入口')
+                            try:
+                                humanize.human_click(page, compose_btn, pace, checkpoint=self.checkpoint, timeout=10000)
+                                entered_composer = True
+                            except Exception:
+                                entered_composer = False
+                if not entered_composer:
+                    set_stage('加载发帖页面')
+                    try:
+                        page.goto('https://x.com/compose/post', wait_until='domcontentloaded', timeout=60000)
+                    except Exception:
+                        check_access(page)
+                        # X can interrupt navigation with a client-side redirect.
+                        # The loop below waits for the composer and checks access again.
                 set_stage('定位发帖框')
                 composer = page.locator('[role="dialog"][aria-modal="true"]').filter(has=page.get_by_test_id('tweetTextarea_0'))
                 editor = composer.get_by_test_id('tweetTextarea_0')
@@ -495,8 +553,12 @@ class Publisher:
                     raise TimeoutError('未找到可用的发帖框。')
                 if editor.inner_text().strip():
                     raise ValueError('发帖框已有草稿内容，请先在窗口中处理该草稿。')
-                set_stage('填写文案')
-                editor.fill(task['text'])
+                set_stage('模拟人工输入文案')
+                humanize.pause_step(pace, checkpoint=self.checkpoint, scale=0.7)
+                humanize.human_type(
+                    page, editor, task['text'], pace,
+                    checkpoint=self.checkpoint, multiline=True, allow_typo=True,
+                )
                 self.checkpoint()
                 button = composer.get_by_test_id('tweetButton')
                 if path:
@@ -509,6 +571,7 @@ class Publisher:
                         page.close()
                         store.update(tid,'draft','准备检查通过：窗口、发帖框和上传入口正常，未上传或发布。')
                         return
+                    humanize.pause_step(pace, checkpoint=self.checkpoint, scale=0.8)
                     set_stage('上传视频文件')
                     store.update(tid,'uploading','窗口已打开，正在上传视频，最多等待 20 分钟。')
                     upload.set_input_files(path, timeout=120000)
@@ -561,7 +624,9 @@ class Publisher:
                     return
                 self.checkpoint()
                 # Recheck exact content just before committing the irreversible action.
-                if editor.inner_text().strip() != task['text']:
+                expected_norm = task['text'].replace('\r\n', '\n').replace('\r', '\n').strip()
+                actual_norm = editor.inner_text().replace('\r\n', '\n').replace('\r', '\n').strip()
+                if actual_norm != expected_norm:
                     raise ValueError('发布框文案与任务不一致，已停止。')
                 result = {'url':None, 'rejected':None}
                 def on_response(response):
@@ -585,14 +650,26 @@ class Publisher:
                 check_unknown_prompt(page)
                 if not button.is_visible() or not button.is_enabled():
                     raise AutoPublishBlocked('发布按钮尚不可用。')
-                button.focus(timeout=10000)
-                if not button.evaluate('(e) => e === document.activeElement || e.contains(document.activeElement)'):
-                    raise AutoPublishBlocked('发布按钮未获得键盘焦点。')
+                set_stage('发布前核对停顿')
+                humanize.pause_before_submit(pace, checkpoint=self.checkpoint)
+                box = button.bounding_box(timeout=5000)
+                click_pos = None
+                if box and box['width'] >= 4 and box['height'] >= 4:
+                    ox = random.uniform(box['width'] * 0.25, box['width'] * 0.75)
+                    oy = random.uniform(box['height'] * 0.25, box['height'] * 0.75)
+                    humanize.human_move_to(page, box['x'] + ox, box['y'] + oy, pace, checkpoint=self.checkpoint)
+                    humanize.human_sleep(random.uniform(*pace.click_hover), checkpoint=self.checkpoint)
+                    click_pos = {'x': ox, 'y': oy}
+                if not button.is_visible() or not button.is_enabled():
+                    raise AutoPublishBlocked('发布按钮尚不可用。')
                 self.checkpoint()
                 store.update(tid,'submitting','正在提交。结果不明确时不会自动重发。')
                 submitted = True  # Durable marker precedes click; crashes cannot trigger a duplicate retry.
                 set_stage('点击发布并等待结果')
-                button.press('Enter', timeout=15000)
+                if click_pos:
+                    button.click(position=click_pos, timeout=15000)
+                else:
+                    button.click(timeout=15000)
                 end = time.monotonic() + 90
                 while not result['url'] and not result['rejected'] and time.monotonic() < end:
                     page.wait_for_timeout(500)
@@ -607,7 +684,7 @@ class Publisher:
                     set_stage('为原帖点赞')
                     store.update(tid, 'success', '已发布，正在为原帖点赞。', url)
                     try:
-                        like_published_post(page, url)
+                        like_published_post(page, url, pace=pace)
                         message = '已发布并点赞。'
                     except Exception:
                         message = '已发布，未能确认点赞结果。'

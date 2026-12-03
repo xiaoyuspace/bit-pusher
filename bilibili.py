@@ -1,11 +1,13 @@
 """Bilibili Creator Center video submissions, one queue item per video."""
 import hashlib
 import json
+import random
 import re
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import humanize
 import store
 from batch import natural_key, read_txt
 
@@ -134,9 +136,10 @@ def checked_cover_bytes(cover):
     return data
 
 
-def upload_cover(page, path, data, checkpoint):
+def upload_cover(page, path, data, checkpoint, pace=None):
     from playwright.sync_api import Error, expect
 
+    pace = pace or humanize.get_pace()
     image = {'name': path.name, 'mimeType': COVER_TYPES[path.suffix.lower()], 'buffer': data}
     slot = page.locator('.cover-module-main .cover-slot')
     editor = page.locator('.cover-editor:visible')
@@ -150,7 +153,8 @@ def upload_cover(page, path, data, checkpoint):
 
     stage = '打开主封面编辑器'
     try:
-        slot.click()
+        humanize.pause_step(pace, checkpoint=checkpoint, scale=0.8)
+        humanize.human_click(page, slot, pace, checkpoint=checkpoint)
         headings = editor.locator('.cover-editor-panel-canvas-title .text:visible')
         headings.first.wait_for()
         stage = '载入封面图片'
@@ -158,10 +162,12 @@ def upload_cover(page, path, data, checkpoint):
         # The domestic editor has two aspect ratios. Each can initially contain a video still.
         for heading in headings.all():
             checkpoint()
-            heading.click()
+            humanize.pause_step(pace, checkpoint=checkpoint, scale=0.6)
+            humanize.human_click(page, heading, pace, checkpoint=checkpoint)
             before = area.get_attribute('style') or ''
+            humanize.human_sleep(random.uniform(0.25, 0.55), checkpoint=checkpoint)
             with page.expect_file_chooser() as picked:
-                area.click()
+                humanize.human_click(page, area, pace, checkpoint=checkpoint)
             picked.value.set_files(image)
             expect(area).to_have_attribute('style', re.compile('blob:'))
             if before:
@@ -171,10 +177,11 @@ def upload_cover(page, path, data, checkpoint):
 
         stage = '保存封面'
         checkpoint()
+        humanize.pause_step(pace, checkpoint=checkpoint, scale=0.7)
         page.on('response', record_upload)
         try:
             finish = editor.locator('.cover-editor-button .submit:not(.submit-disabled)')
-            finish.click()
+            humanize.human_click(page, finish, pace, checkpoint=checkpoint)
             sync_prompt = page.locator('.videoup-confirm-modal:visible').filter(has=page.locator('.sync-confirm-content'))
             deadline = time.monotonic() + 180
             uploaded_paths = set()
@@ -194,9 +201,12 @@ def upload_cover(page, path, data, checkpoint):
                 if time.monotonic() >= deadline:
                     raise ValueError(f'等待 B 站保存封面「{path.name}」超时。')
                 if sync_prompt.is_visible():
-                    sync_prompt.locator('button, .bcc-button').filter(has_text=re.compile(r'^\s*(确认同步|確認同步)\s*$')).click()
+                    humanize.human_sleep(random.uniform(0.3, 0.7), checkpoint=checkpoint)
+                    sync_btn = sync_prompt.locator('button, .bcc-button').filter(has_text=re.compile(r'^\s*(确认同步|確認同步)\s*$'))
+                    humanize.human_click(page, sync_btn, pace, checkpoint=checkpoint)
                     sync_prompt.wait_for(state='hidden')
-                    finish.click()
+                    humanize.human_sleep(random.uniform(0.25, 0.55), checkpoint=checkpoint)
+                    humanize.human_click(page, finish, pace, checkpoint=checkpoint)
                 page.wait_for_timeout(250)
             stage = '核对已应用的主封面'
             preview = slot.locator('.cover-img')
@@ -210,62 +220,90 @@ def upload_cover(page, path, data, checkpoint):
         raise ValueError(f'封面「{path.name}」未能完成「{stage}」，请检查投稿页。') from exc
 
 
-def fill_submission_fields(page, task):
+def fill_submission_fields(page, task, pace=None, checkpoint=None):
     from playwright.sync_api import Error, expect
 
+    pace = pace or humanize.get_pace()
     options = json.loads(task['bili_options'])
     field = '标题'
     try:
         title = page.locator('input[placeholder*="标题"]:visible, .video-title input:visible').first
-        title.fill(task['text'])
+        humanize.pause_step(pace, checkpoint=checkpoint, scale=0.7)
+        humanize.human_type(
+            page, title, task['text'], pace,
+            checkpoint=checkpoint, clear=True, multiline=False, allow_typo=True,
+        )
         if options:
             field = '创作声明'
+            humanize.pause_step(pace, checkpoint=checkpoint, scale=0.8)
             statement = page.locator('.creation-statement-container:visible')
             selected = statement.locator('.bcc-select-input-inner')
             if selected.input_value() != options['statement']:
-                selected.click()
-                statement.locator('.bcc-option:not(.is-disabled)').get_by_text(options['statement'], exact=True).click()
+                humanize.human_click(page, selected, pace, checkpoint=checkpoint)
+                humanize.human_sleep(random.uniform(0.25, 0.6), checkpoint=checkpoint)
+                opt = statement.locator('.bcc-option:not(.is-disabled)').get_by_text(options['statement'], exact=True)
+                humanize.human_click(page, opt, pace, checkpoint=checkpoint)
             expect(selected).to_have_value(options['statement'])
             if options['statement'] == '内容为转载':
                 field = '转载来源'
+                humanize.pause_step(pace, checkpoint=checkpoint, scale=0.6)
                 source = statement.locator('.statement-source input')
-                source.fill(options['source'])
+                humanize.human_type(
+                    page, source, options['source'], pace,
+                    checkpoint=checkpoint, clear=True, multiline=False, allow_typo=False,
+                )
                 expect(source).to_have_value(options['source'])
 
             field = '分区'
+            humanize.pause_step(pace, checkpoint=checkpoint, scale=0.8)
             category = page.locator('.video-human-type:visible, .video-type:visible').first
             category_name = ' → '.join(part.strip() for part in options['category'].split('→'))
             current = category.locator('.select-item-cont')
             if current.inner_text().strip() != category_name:
-                category.locator('.select-controller').click()
+                humanize.human_click(page, category.locator('.select-controller'), pace, checkpoint=checkpoint)
+                humanize.human_sleep(random.uniform(0.25, 0.6), checkpoint=checkpoint)
                 if ' → ' in category_name:
                     parent, child = category_name.split(' → ', 1)
-                    category.locator('.drop-f-wrp').get_by_text(parent, exact=True).click()
-                    category.locator('.drop-t-wrp').get_by_text(child, exact=True).click()
+                    humanize.human_click(page, category.locator('.drop-f-wrp').get_by_text(parent, exact=True), pace, checkpoint=checkpoint)
+                    humanize.human_sleep(random.uniform(0.2, 0.45), checkpoint=checkpoint)
+                    humanize.human_click(page, category.locator('.drop-t-wrp').get_by_text(child, exact=True), pace, checkpoint=checkpoint)
                 else:
-                    category.locator('.human-type-list').get_by_text(category_name, exact=True).click()
+                    humanize.human_click(page, category.locator('.human-type-list').get_by_text(category_name, exact=True), pace, checkpoint=checkpoint)
             expect(current).to_have_text(category_name)
 
             field = '简介'
+            humanize.pause_step(pace, checkpoint=checkpoint, scale=0.8)
             editor = page.locator('.desc-container:visible .ql-editor[contenteditable=true]')
-            editor.fill(options['description'])
+            if options['description'] or editor.inner_text().strip():
+                humanize.human_type(
+                    page, editor, options['description'], pace,
+                    checkpoint=checkpoint, clear=True, multiline=True, allow_typo=True,
+                )
             editor.press('Tab')
             expect(editor).to_have_text(options['description'], use_inner_text=True)
 
         field = '标签'
+        humanize.pause_step(pace, checkpoint=checkpoint, scale=0.8)
         tags = task['bili_tags'].split(',')
         group = page.locator('.tag-input-wrp:visible').filter(has=page.locator('input[placeholder*="标签"]'))
         labels = group.locator('.label-item-v2-content')
         for existing in labels.all_text_contents():
             if existing not in tags:
-                group.locator('.label-item-v2-container').filter(has_text=re.compile('^' + re.escape(existing) + '$')).click()
+                remove_chip = group.locator('.label-item-v2-container').filter(has_text=re.compile('^' + re.escape(existing) + '$'))
+                humanize.human_click(page, remove_chip, pace, checkpoint=checkpoint)
                 expect(labels.filter(has_text=re.compile('^' + re.escape(existing) + '$'))).to_have_count(0, timeout=15000)
+                humanize.human_sleep(random.uniform(0.15, 0.35), checkpoint=checkpoint)
         for tag in tags:
             if tag not in labels.all_text_contents():
                 tag_input = group.locator('input')
-                tag_input.fill(tag)
+                humanize.human_type(
+                    page, tag_input, tag, pace,
+                    checkpoint=checkpoint, clear=False, multiline=False, allow_typo=False,
+                )
+                humanize.human_sleep(random.uniform(0.15, 0.35), checkpoint=checkpoint)
                 tag_input.press('Enter')
                 expect(labels.filter(has_text=re.compile('^' + re.escape(tag) + '$'))).to_be_visible(timeout=15000)
+                humanize.human_sleep(random.uniform(0.2, 0.45), checkpoint=checkpoint)
         if sorted(labels.all_text_contents()) != sorted(tags):
             raise ValueError('页面标签与整批配置不一致，请检查该窗口。')
         field = '标题'
@@ -278,9 +316,12 @@ class SubmissionRejected(ValueError):
     pass
 
 
-def submit_video(page, submit):
+def submit_video(page, submit, click_pos=None):
     with page.expect_response(is_submission, timeout=60000) as received:
-        submit.click()
+        if click_pos:
+            submit.click(position=click_pos)
+        else:
+            submit.click()
     payload = received.value.json()
     if payload.get('code') != 0:
         message = 'B 站返回：' + str(payload.get('message') or '投稿未确认')[:150]
@@ -322,16 +363,25 @@ def publish(publisher, task):
     from worker import bit
 
     tid, pid = task['id'], task['profile_id']
+    settings = store.get_settings()
+    pace = humanize.get_pace(settings.get('humanize_pace'))
     submitted = False
+
+    def set_stage(label):
+        publisher.activity = {'id': tid, 'label': label, 'since': time.time()}
+
     try:
+        set_stage('等待同一窗口完成关窗')
         publisher.wait_for_previous_close(pid)
         publisher.checkpoint()
+        set_stage('校验视频与封面素材')
         path, digest = store.file_hash(task['video'])
         if digest != task['file_hash']:
             raise ValueError('素材已变化，请重新创建任务。')
         cover = json.loads(task['bili_options']).get('cover')
         cover_data = checked_cover_bytes(cover) if cover else None
         with sync_playwright() as pw:
+            set_stage('打开比特浏览器窗口')
             for attempt in range(3):
                 endpoint = browser_debug_endpoint(bit('/browser/open', {'id': pid}))
                 try:
@@ -343,12 +393,15 @@ def publish(publisher, task):
                         raise
                     time.sleep(2)
             page.set_default_timeout(15000)
+            set_stage('加载 B 站创作中心')
             page.goto(UPLOAD_URL, wait_until='domcontentloaded', timeout=60000)
             page.locator('input[name=buploader]').first.wait_for(state='attached')
             upload = page.locator('#video-up-app .upload-area:visible').filter(has=page.locator('.upload-btn'))
             upload.wait_for()
             if page.get_by_text('继续编辑', exact=True).first.is_visible():
                 raise ValueError('该窗口有 B 站未提交的本地草稿，请先处理后重试。')
+            humanize.pause_step(pace, checkpoint=publisher.checkpoint, scale=0.8)
+            set_stage('上传视频至 B 站')
             store.update(tid, 'uploading', '正在上传至 B 站创作中心。')
             source = Path(path)
             file_input = path
@@ -358,7 +411,7 @@ def publish(publisher, task):
                               'buffer': source.read_bytes()}
             dismiss_upload_notice(page)
             with page.expect_file_chooser() as chooser:
-                upload.click()
+                humanize.human_click(page, upload, pace, checkpoint=publisher.checkpoint)
             chooser.value.set_files(file_input, timeout=120000)
             title = page.locator('input[placeholder*="标题"]:visible, .video-title input:visible').first
             deadline = time.monotonic() + 1200
@@ -381,19 +434,33 @@ def publish(publisher, task):
                     raise ValueError('视频上传未完成，请在窗口中检查。')
                 page.wait_for_timeout(750)
             publisher.checkpoint()
-            fill_submission_fields(page, task)
+            set_stage('模拟人工填写稿件信息')
+            fill_submission_fields(page, task, pace=pace, checkpoint=publisher.checkpoint)
             if cover:
+                set_stage('设置并核对自定义封面')
                 store.update(tid, 'uploading', '正在设置并核对 B 站自定义封面。')
-                upload_cover(page, Path(cover['path']), cover_data, publisher.checkpoint)
+                upload_cover(page, Path(cover['path']), cover_data, publisher.checkpoint, pace=pace)
             if not upload_row(page, source).locator('.file-item-content-status-text .success').is_visible():
                 raise ValueError('当前视频尚未上传完成，已停止投稿。')
             submit = page.get_by_text('立即投稿', exact=True).first
             submit.click(trial=True)
+            set_stage('投稿前核对停顿')
+            humanize.pause_before_submit(pace, checkpoint=publisher.checkpoint)
+            click_pos = None
+            box = submit.bounding_box(timeout=5000)
+            if box and box['width'] >= 4 and box['height'] >= 4:
+                ox = random.uniform(box['width'] * 0.25, box['width'] * 0.75)
+                oy = random.uniform(box['height'] * 0.25, box['height'] * 0.75)
+                humanize.human_move_to(page, box['x'] + ox, box['y'] + oy, pace, checkpoint=publisher.checkpoint)
+                humanize.human_sleep(random.uniform(*pace.click_hover), checkpoint=publisher.checkpoint)
+                click_pos = {'x': ox, 'y': oy}
             publisher.checkpoint()
+            set_stage('提交 B 站稿件并等待回执')
             store.update(tid, 'submitting', '已准备提交 B 站稿件。')
             submitted = True
-            url = submit_video(page, submit)
+            url = submit_video(page, submit, click_pos=click_pos)
             store.update(tid, 'success', 'B 站已接收稿件，等待平台审核。', url)
+            humanize.human_sleep(random.uniform(2.0, 4.5))
         try:
             close_window_tabs(pid, keep_url=HOME_URL)
             bit('/browser/close', {'id': pid})

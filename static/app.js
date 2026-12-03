@@ -14,7 +14,7 @@ let deletingTasks=false;
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
 function toast(text){$('toast').textContent=text;$('toast').style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').style.display='none',6500)}
 async function api(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Publisher-Token':model?.token||''},body:JSON.stringify(body||{})});const result=await r.json();if(!r.ok)throw Error(result.error||'操作失败');return result}
-async function refresh(){try{const r=await fetch('/api/state');if(!r.ok)throw Error();const previousSync=model?.window_sync_revision;model=await r.json();render();renderWindowJob();const stamp=JSON.stringify(model.tasks.map(t=>[t.id,t.state]));if(profileStateStamp!==null&&(profileStateStamp!==stamp||previousSync!==model.window_sync_revision))loadProfiles();profileStateStamp=stamp}catch(e){$('connectionText').textContent='工作台服务已断开，请重新运行 start.cmd。'}}
+async function refresh(){try{const r=await fetch('/api/state');if(!r.ok)throw Error();const previousSync=model?.window_sync_revision;model=await r.json();render();renderSettings();renderPresetSelects();renderWindowJob();const stamp=JSON.stringify(model.tasks.map(t=>[t.id,t.state]));if(profileStateStamp!==null&&(profileStateStamp!==stamp||previousSync!==model.window_sync_revision))loadProfiles();profileStateStamp=stamp}catch(e){$('connectionText').textContent='工作台服务已断开，请重新运行 start.cmd。'}}
 async function loadProfiles(){try{$('reloadProfiles').disabled=true;const r=await fetch('/api/profiles');const data=await r.json();if(!r.ok)throw Error(data.error);windows=data.profiles;renderWindows();$('profile').replaceChildren(el('option','请选择窗口'));$('profile').firstChild.value='';for(const w of windows.filter(w=>w.state==='ready')){const o=el('option',`#${w.seq} · ${w.name||'未命名窗口'}`);o.value=w.id;$('profile').append(o)}$('connectionTitle').textContent='比特浏览器已连接';$('connectionText').textContent=`读取到 ${windows.length} 个窗口`;$('dot').classList.add('on')}catch(e){$('connectionTitle').textContent='比特浏览器未连接';$('connectionText').textContent=e.message;$('dot').classList.remove('on')}finally{$('reloadProfiles').disabled=false}}
 function render(){document.title='比特发布台 · '+(model.version||'旧版本，请重启');const tasks=model.tasks;const valid=new Set(tasks.filter(selectable).map(t=>t.id));selected=new Set([...selected].filter(id=>valid.has(id)));$('waiting').textContent=tasks.filter(t=>['draft','queued'].includes(t.state)).length;$('working').textContent=tasks.filter(t=>['preparing','uploading','submitting'].includes(t.state)).length;$('success').textContent=tasks.filter(t=>t.state==='success').length;$('attention').textContent=tasks.filter(t=>['failed','unknown','blocked'].includes(t.state)).length;const runnableCount=tasks.filter(t=>selected.has(t.id)&&runnable(t)).length;$('run').disabled=!runnableCount||deletingTasks;$('run').textContent=runnableCount?`执行选中任务 (${runnableCount})`:'执行选中任务';$('deleteTasks').disabled=!selected.size||deletingTasks;$('deleteTasks').textContent=selected.size?`删除选中 (${selected.size})`:'删除选中';$('stop').disabled=!model.running;$('rows').replaceChildren();const list=tasks.filter(taskMatches);const choices=list.filter(selectable);const checked=choices.filter(t=>selected.has(t.id)).length;$('selectAll').disabled=!choices.length;$('selectAll').checked=!!checked&&checked===choices.length;$('selectAll').indeterminate=checked>0&&checked<choices.length;$('count').textContent=`${list.length} 个任务`;$('empty').hidden=list.length>0;
 const filtered=$('taskPlatform').value!=='all'||$('filter').value!=='all'||Boolean($('taskSearch').value.trim());
@@ -740,4 +740,191 @@ $('biliSubmit').onclick=async()=>{
   biliDialog.close();resetBili();toast(result.message);await refresh();
  }catch(error){$('biliStatus').textContent=error.message}
  finally{controls.forEach(e=>e.disabled=false);$('biliSubmit').disabled=!biliPlan}
+};
+
+let savingSettings=false;
+function renderSettings(){
+ const settings=model?.settings;
+ if(settings&&!savingSettings){
+  $('humanizePace').value=settings.humanize_pace||'standard';
+  $('queueCooldown').checked=settings.queue_cooldown!==false;
+  $('xPreBrowse').checked=settings.x_pre_browse!==false;
+ }
+ const activity=model?.activity;
+ if(activity&&activity.id===null){
+  const seconds=Math.max(0,Math.floor(Date.now()/1000-activity.since));
+  const elapsed=seconds<60?`${seconds} 秒`:`${Math.floor(seconds/60)} 分 ${seconds%60} 秒`;
+  $('queueActivity').textContent=`${activity.label} · 已等待 ${elapsed}`;
+ }else{
+  $('queueActivity').textContent='';
+ }
+}
+
+async function saveSettings(){
+ if(model?.humanize!==true){
+  toast('当前服务版本不支持拟人策略配置，请重启 start.cmd 后刷新页面。');
+  return;
+ }
+ savingSettings=true;
+ try{
+  const payload={
+   humanize_pace:$('humanizePace').value,
+   queue_cooldown:$('queueCooldown').checked,
+   x_pre_browse:$('xPreBrowse').checked,
+  };
+  const {settings}=await api('/api/settings',payload);
+  model.settings=settings;
+  toast(`已更新拟人策略：${settings.humanize_pace==='fast'?'快速拟人':'标准拟人'}`);
+ }catch(error){
+  toast(error.message);
+ }finally{
+  savingSettings=false;
+  renderSettings();
+ }
+}
+$('humanizePace').onchange=saveSettings;
+$('queueCooldown').onchange=saveSettings;
+$('xPreBrowse').onchange=saveSettings;
+
+function renderPresetSelects(){
+ const list=Array.isArray(model?.presets)?model.presets:[];
+ for(const [platform,selectId,delId] of [['bilibili','biliPresetSelect','biliPresetDelete'],['x','xPresetSelect','xPresetDelete']]){
+  const select=$(selectId);
+  const current=select.value;
+  const items=list.filter(item=>item.platform===platform);
+  select.replaceChildren(new Option('载入已保存预设…',''));
+  for(const item of items){
+   select.append(new Option(item.name,item.id));
+  }
+  if(items.some(item=>item.id===current))select.value=current;
+  $(delId).disabled=!select.value;
+ }
+}
+
+function findPreset(id){
+ return (model?.presets||[]).find(item=>item.id===id)||null;
+}
+
+$('biliPresetSelect').onchange=()=>{
+ const id=$('biliPresetSelect').value;
+ $('biliPresetDelete').disabled=!id;
+ const preset=findPreset(id);
+ if(!preset)return;
+ const data=preset.data||{};
+ $('biliStatement').value=data.statement||'';
+ $('biliSourceLabel').hidden=$('biliStatement').value!=='内容为转载';
+ $('biliCategory').value=data.category||'';
+ $('biliSource').value=data.source||'';
+ $('biliTags').value=data.tags||'';
+ $('biliDescription').value=data.description||'';
+ $('biliFolder').value=data.folder||'';
+ $('biliCoverFolder').value=data.cover_folder||'';
+ $('biliTitleFile').value=data.title_file||'';
+ $('biliClearCovers').hidden=!$('biliCoverFolder').value;
+ $('biliClearTitles').hidden=!$('biliTitleFile').value;
+ resetBili();
+ $('biliStatus').textContent=`已载入预设「${preset.name}」，请选择窗口后点击预览。`;
+};
+
+$('biliPresetSave').onclick=async()=>{
+ const current=findPreset($('biliPresetSelect').value);
+ const name=prompt('请输入该 B 站发布预设的名称（同名将更新）：',current?.name||'');
+ if(!name||!name.trim())return;
+ try{
+  const result=await api('/api/presets/save',{
+   platform:'bilibili',
+   name:name.trim(),
+   data:{
+    statement:$('biliStatement').value,
+    category:$('biliCategory').value.trim(),
+    source:$('biliSource').value,
+    tags:$('biliTags').value,
+    description:$('biliDescription').value,
+    folder:$('biliFolder').value,
+    cover_folder:$('biliCoverFolder').value,
+    title_file:$('biliTitleFile').value,
+   },
+  });
+  model.presets=result.presets;
+  renderPresetSelects();
+  $('biliPresetSelect').value=result.preset.id;
+  $('biliPresetDelete').disabled=false;
+  toast(`已保存 B 站预设「${result.preset.name}」`);
+ }catch(error){
+  $('biliStatus').textContent=error.message;
+ }
+};
+
+$('biliPresetDelete').onclick=async()=>{
+ const preset=findPreset($('biliPresetSelect').value);
+ if(!preset||!confirm(`删除预设「${preset.name}」？`))return;
+ try{
+  const result=await api('/api/presets/delete',{id:preset.id});
+  model.presets=result.presets;
+  $('biliPresetSelect').value='';
+  renderPresetSelects();
+  toast(`已删除预设「${preset.name}」`);
+ }catch(error){
+  $('biliStatus').textContent=error.message;
+ }
+};
+
+$('xPresetSelect').onchange=()=>{
+ const id=$('xPresetSelect').value;
+ $('xPresetDelete').disabled=!id;
+ const preset=findPreset(id);
+ if(!preset)return;
+ const data=preset.data||{};
+ const mode=data.mode==='text'?'text':'video';
+ $('batchMode').value=mode;
+ $('batchVideoPicker').hidden=mode==='text';
+ $('batchTextOnly').hidden=mode!=='text';
+ $('batchFolder').value=data.folder||'';
+ $('batchTexts').value=data.text_file||'';
+ $('batchTemplate').value=data.template||'';
+ $('batchPastedText').value=data.pasted_text||'';
+ batchGenerated='';
+ $('batchCaptionStatus').textContent='';
+ invalidateBatch();
+ $('batchInfo').textContent=`已载入预设「${preset.name}」，请勾选窗口后预览。`;
+};
+
+$('xPresetSave').onclick=async()=>{
+ const current=findPreset($('xPresetSelect').value);
+ const name=prompt('请输入该 X 批量发布预设的名称（同名将更新）：',current?.name||'');
+ if(!name||!name.trim())return;
+ try{
+  const result=await api('/api/presets/save',{
+   platform:'x',
+   name:name.trim(),
+   data:{
+    mode:$('batchMode').value,
+    folder:$('batchFolder').value,
+    text_file:$('batchTexts').value,
+    template:$('batchTemplate').value,
+    pasted_text:$('batchPastedText').value,
+   },
+  });
+  model.presets=result.presets;
+  renderPresetSelects();
+  $('xPresetSelect').value=result.preset.id;
+  $('xPresetDelete').disabled=false;
+  toast(`已保存 X 预设「${result.preset.name}」`);
+ }catch(error){
+  $('batchInfo').textContent=error.message;
+ }
+};
+
+$('xPresetDelete').onclick=async()=>{
+ const preset=findPreset($('xPresetSelect').value);
+ if(!preset||!confirm(`删除预设「${preset.name}」？`))return;
+ try{
+  const result=await api('/api/presets/delete',{id:preset.id});
+  model.presets=result.presets;
+  $('xPresetSelect').value='';
+  renderPresetSelects();
+  toast(`已删除预设「${preset.name}」`);
+ }catch(error){
+  $('batchInfo').textContent=error.message;
+ }
 };

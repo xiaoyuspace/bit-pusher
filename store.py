@@ -33,6 +33,9 @@ def init():
           message TEXT,url TEXT DEFAULT '',created REAL,updated REAL);
         CREATE TABLE IF NOT EXISTS published_fingerprints(fingerprint TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY,task_id TEXT,time REAL,message TEXT);
+        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated REAL);
+        CREATE TABLE IF NOT EXISTS presets(id TEXT PRIMARY KEY,platform TEXT NOT NULL,name TEXT NOT NULL,
+          data TEXT NOT NULL,updated REAL,UNIQUE(platform,name));
         ''')
         columns = {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}
         if 'platform' not in columns:
@@ -217,14 +220,152 @@ def cancel_queued():
 
 
 def resolve(task_id, url):
-    if get(task_id)['platform'] == 'bilibili':
-        if not re.fullmatch(r'https://www\.bilibili\.com/video/(?:BV[A-Za-z0-9]{10}|av[0-9]+)/?', url):
-            raise ValueError('请提供 B 站视频详情链接。')
-    elif not re.fullmatch(r'https://(?:x\.com|twitter\.com)/[A-Za-z0-9_]+/status/[0-9]+', url):
-        raise ValueError('请提供核实后的完整帖子链接。')
-    if get(task_id)['state'] != 'unknown':
+    from platforms import get_adapter
+
+    task = get(task_id)
+    get_adapter(task['platform']).validate_url(url)
+    if task['state'] != 'unknown':
         raise ValueError('仅待核实任务可以手动确认。')
     update(task_id, 'success', '用户已人工核实发布成功。', url)
+
+
+DEFAULT_SETTINGS = {
+    'humanize_pace': 'standard',
+    'queue_cooldown': True,
+    'x_pre_browse': True,
+}
+
+PRESET_LIMITS = {
+    'bilibili': {
+        'statement': 80, 'category': 100, 'source': 200, 'tags': 400,
+        'description': 2000, 'folder': 500, 'cover_folder': 500, 'title_file': 500,
+    },
+    'x': {
+        'mode': 20, 'folder': 500, 'text_file': 500, 'template': 25000, 'pasted_text': 25000,
+    },
+}
+
+
+def get_settings():
+    result = dict(DEFAULT_SETTINGS)
+    with connect() as db:
+        rows = db.execute('SELECT key, value FROM settings').fetchall()
+    for row in rows:
+        if row['key'] in DEFAULT_SETTINGS:
+            try:
+                result[row['key']] = json.loads(row['value'])
+            except ValueError:
+                pass
+    if result['humanize_pace'] not in ('standard', 'fast'):
+        result['humanize_pace'] = 'standard'
+    result['queue_cooldown'] = bool(result['queue_cooldown'])
+    result['x_pre_browse'] = bool(result['x_pre_browse'])
+    return result
+
+
+def update_settings(patch):
+    if not isinstance(patch, dict):
+        raise ValueError('配置格式无效。')
+    current = get_settings()
+    if 'humanize_pace' in patch:
+        pace = patch['humanize_pace']
+        if pace not in ('standard', 'fast'):
+            raise ValueError('拟人配速仅支持标准（standard）或快速（fast）。')
+        current['humanize_pace'] = pace
+    if 'queue_cooldown' in patch:
+        if type(patch['queue_cooldown']) is not bool:
+            raise ValueError('队列冷却开关格式无效。')
+        current['queue_cooldown'] = patch['queue_cooldown']
+    if 'x_pre_browse' in patch:
+        if type(patch['x_pre_browse']) is not bool:
+            raise ValueError('X 发前轻浏览开关格式无效。')
+        current['x_pre_browse'] = patch['x_pre_browse']
+    now = time.time()
+    with connect() as db:
+        db.executemany(
+            'INSERT OR REPLACE INTO settings(key,value,updated) VALUES(?,?,?)',
+            [(k, json.dumps(v, ensure_ascii=False), now) for k, v in current.items()],
+        )
+    return current
+
+
+def list_presets(platform=None):
+    with connect() as db:
+        if platform:
+            rows = db.execute(
+                'SELECT id,platform,name,data,updated FROM presets WHERE platform=? ORDER BY updated DESC',
+                (platform,),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                'SELECT id,platform,name,data,updated FROM presets ORDER BY updated DESC'
+            ).fetchall()
+    items = []
+    for row in rows:
+        try:
+            payload = json.loads(row['data'])
+        except ValueError:
+            payload = {}
+        items.append({
+            'id': row['id'],
+            'platform': row['platform'],
+            'name': row['name'],
+            'data': payload,
+            'updated': row['updated'],
+        })
+    return items
+
+
+def save_preset(platform, name, data):
+    if platform not in PRESET_LIMITS:
+        raise ValueError('不支持为该平台保存预设模板。')
+    title = str(name or '').strip()
+    if not 1 <= len(title) <= 50:
+        raise ValueError('预设名称长度为 1–50 个字符。')
+    if not isinstance(data, dict):
+        raise ValueError('预设内容无效。')
+    cleaned = {}
+    for key, limit in PRESET_LIMITS[platform].items():
+        value = data.get(key, '')
+        if not isinstance(value, str):
+            raise ValueError(f'预设字段「{key}」格式无效。')
+        if len(value) > limit:
+            raise ValueError(f'预设字段「{key}」超过最大长度限制。')
+        cleaned[key] = value.strip() if key not in ('template', 'pasted_text', 'description') else value
+    if platform == 'x' and cleaned.get('mode') not in ('', 'video', 'text'):
+        raise ValueError('X 预设模式无效。')
+    now = time.time()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        existing = db.execute(
+            'SELECT id FROM presets WHERE platform=? AND name=?', (platform, title)
+        ).fetchone()
+        if existing:
+            pid = existing['id']
+            db.execute(
+                'UPDATE presets SET data=?, updated=? WHERE id=?',
+                (json.dumps(cleaned, ensure_ascii=False), now, pid),
+            )
+        else:
+            count = db.execute('SELECT COUNT(*) FROM presets').fetchone()[0]
+            if count >= 50:
+                raise ValueError('最多保存 50 条发布预设，请先删除不常用的预设。')
+            pid = uuid.uuid4().hex
+            db.execute(
+                'INSERT INTO presets(id,platform,name,data,updated) VALUES(?,?,?,?,?)',
+                (pid, platform, title, json.dumps(cleaned, ensure_ascii=False), now),
+            )
+    return {'id': pid, 'platform': platform, 'name': title, 'data': cleaned, 'updated': now}
+
+
+def delete_preset(preset_id):
+    if not isinstance(preset_id, str) or not re.fullmatch(r'[0-9a-f]{32}', preset_id):
+        raise ValueError('预设编号无效。')
+    with connect() as db:
+        deleted = db.execute('DELETE FROM presets WHERE id=?', (preset_id,)).rowcount
+    if not deleted:
+        raise ValueError('该预设不存在或已被删除。')
+    return True
 
 
 def archive_failed(task_id):
