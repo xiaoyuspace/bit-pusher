@@ -335,6 +335,8 @@ function showPage(name){
 }
 $('navTasks').onclick=()=>showPage('tasks');
 $('manageWindows').onclick=()=>{showPage('windows');loadProfiles()};
+$('navHotspots').onclick=()=>showPage('hotspots');
+$('navSettings').onclick=()=>showPage('settings');
 function filteredWindows(){return [...windows].sort((a,b)=>a.seq-b.seq).filter(w=>($('windowFilter').value==='all'||$('windowFilter').value===w.state)&&($('windowDriverFilter').value==='all'||(w.driver||'bitbrowser')===$('windowDriverFilter').value)&&`${w.seq} ${w.name} ${w.proxy_ip||''} ${w.remark||''}`.toLowerCase().includes($('windowSearch').value.trim().toLowerCase()))}
 function currentWindows(){return filteredWindows().slice((windowPage-1)*windowPageSize,windowPage*windowPageSize)}
 function renderWindows(){
@@ -1347,3 +1349,7 @@ $('hotRuleForm').onsubmit=async event=>{
 };
 
 showPage((location.hash||'#tasks').slice(1));
+window.addEventListener('hashchange',()=>{
+ const name=(location.hash||'#tasks').slice(1);
+ if(PAGES[name]&&$(PAGES[name].el).hidden)showPage(name);
+});
