@@ -1,0 +1,314 @@
+"""比特发布台后端冒烟测试（隔离临时数据库，不触碰本机真实 data 目录，不访问外网）。
+
+用法（仓库根目录）：.venv\\Scripts\\python.exe .agents\\skills\\bit-publisher-verify\\scripts\\backend_smoke_test.py
+"""
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from email.message import Message
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT))
+
+import drivers
+import hotspot
+import humanize
+import platforms
+import server
+import store
+import window_manager as wm
+from drivers import local_chrome
+from hotspot import browser_collect, sources
+
+PASSED = []
+
+
+def ok(name):
+    PASSED.append(name)
+    print('PASS', name)
+
+
+def expect_error(fn, *args, contains=''):
+    try:
+        fn(*args)
+    except (ValueError, TypeError) as exc:
+        assert contains in str(exc), f'错误信息不符：{exc}'
+        return
+    raise AssertionError(f'{fn.__name__} 应当抛出异常')
+
+
+def invoke(method, path, payload=None, token=None):
+    body = b'' if payload is None else json.dumps(payload).encode('utf-8')
+    handler = object.__new__(server.Handler)
+    handler.path, handler.command, handler.request_version = path, method, 'HTTP/1.1'
+    headers = Message()
+    headers['Host'] = f'127.0.0.1:{server.PORT}'
+    headers['Content-Length'] = str(len(body))
+    if token:
+        headers['X-Publisher-Token'] = token
+    handler.headers = headers
+    handler.rfile, handler.wfile = io.BytesIO(body), io.BytesIO()
+    captured = {}
+
+    def send(value, status=200, mime='application/json; charset=utf-8'):
+        captured['status'] = status
+        captured['body'] = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
+
+    handler.send = send
+    handler.do_GET() if method == 'GET' else handler.do_POST()
+    raw = captured['body']
+    try:
+        return captured['status'], json.loads(raw.decode('utf-8'))
+    except ValueError:
+        return captured['status'], raw.decode('utf-8', 'replace')
+
+
+def test_settings():
+    s = store.get_settings()
+    assert s['humanize_pace'] == 'standard' and s['hotspot_interval'] == 60 and s['hotspot_auto'] is False
+    assert set(s['hotspot_keywords']) == {'漫剧', '吃瓜', '无雾未删减'}
+    s = store.update_settings({'humanize_pace': 'fast', 'hotspot_interval': 30, 'hotspot_hotlists': {'x': False}})
+    assert s['humanize_pace'] == 'fast' and s['hotspot_interval'] == 30
+    assert s['hotspot_hotlists'] == {'weibo': False, 'douyin': False, 'x': False}
+    store.update_settings({'hotspot_hotlists': {'weibo': True, 'douyin': True, 'x': True}})
+    expect_error(store.update_settings, {'hotspot_interval': 5}, contains='15–720')
+    expect_error(store.update_settings, {'hotspot_http_proxy': 'socks5://1.2.3.4:1080'}, contains='HTTP 代理')
+    expect_error(store.update_settings, {'chrome_path': r'C:\Windows\notepad.exe'}, contains='chrome.exe')
+    expect_error(store.update_settings, {'hotspot_keywords': {'坏：名': ['a']}}, contains='冒号')
+    expect_error(store.update_settings, {'unknown_key': 1}, contains='未知配置项')
+    store.update_settings({'hotspot_http_proxy': 'http://127.0.0.1:7890', 'hotspot_profile': 'lc_0123456789abcdef'})
+    assert store.get_settings()['hotspot_http_proxy'] == 'http://127.0.0.1:7890'
+    store.update_settings({'hotspot_http_proxy': '', 'hotspot_profile': ''})
+    ok('settings 校验与读写')
+
+
+def test_local_driver():
+    script = local_chrome.fingerprint_script(local_chrome.generate_fingerprint('en-US', 'America/New_York'))
+    fp_file = store.DATA / 'fp_check.js'
+    fp_file.write_text(script, encoding='utf-8')
+    if shutil.which('node'):
+        result = subprocess.run(['node', '--check', str(fp_file)], capture_output=True, text=True)
+        assert result.returncode == 0, '指纹脚本语法错误：' + result.stderr
+    expect_error(local_chrome.generate_fingerprint, 'fr-FR', '', contains='浏览器语言')
+    expect_error(local_chrome.generate_fingerprint, 'zh-CN', 'bad tz!', contains='时区')
+
+    proxy = wm.proxy('1.2.3.4|1080|user|pass|2026-12-06 21:57:26')
+    pid = drivers.LOCAL.create('测试窗口', '备注', proxy, language='zh-CN', timezone='')
+    assert local_chrome.LOCAL_ID.fullmatch(pid) and drivers.is_local(pid)
+    assert drivers.driver_for(pid) is drivers.LOCAL and drivers.driver_for('abc123') is drivers.BIT
+    rows = drivers.LOCAL.list_profiles()
+    assert rows[0]['seq'] == 10001 and rows[0]['proxy_ip'] == '1.2.3.4' and rows[0]['driver'] == 'local_chrome'
+    assert drivers.LOCAL.detail(pid) == {'host': '1.2.3.4', 'port': 1080, 'proxyType': 'socks5', 'proxyUserName': 'user'}
+    assert drivers.LOCAL.proxy_of(pid) == ('1.2.3.4', 1080, 'user', 'pass')
+    assert drivers.LOCAL.is_alive(pid) is False
+
+    drivers.LOCAL.update(pid, proxy=wm.proxy('5.6.7.8|2000|u2|p2|2026-12-06 21:57:26'), remark='新备注')
+    assert drivers.LOCAL.proxy_of(pid) == ('5.6.7.8', 2000, 'u2', 'p2')
+
+    # 比特浏览器离线时，合并列表仍返回自建窗口，不抛异常
+    merged = drivers.list_profiles()
+    assert drivers.status['bit_online'] is False and any(p['id'] == pid for p in merged)
+
+    no_proxy = drivers.LOCAL.create('无代理', '', None)
+    try:
+        drivers.LOCAL.open(no_proxy)
+        raise AssertionError('无代理窗口不应启动')
+    except ValueError as exc:
+        assert '拒绝启动' in str(exc)
+
+    drivers.LOCAL.clear_data(pid)
+    assert (local_chrome.profile_root() / pid / 'user-data').is_dir()
+    drivers.LOCAL.delete(no_proxy)
+    assert not (local_chrome.profile_root() / no_proxy).exists()
+    assert wm.create_options({'driver': 'local_chrome', 'language': 'ja-JP', 'timezone': 'Asia/Tokyo'})['driver'] == 'local_chrome'
+    expect_error(wm.create_options, {'driver': 'other'}, contains='驱动')
+    expect_error(wm.proxy_exit_ip, 'abc123', contains='代理账密')
+    try:
+        print('  本机 Chrome：', local_chrome.find_chrome())
+    except ValueError as exc:
+        print('  本机 Chrome 未检测到：', exc)
+    ok('自建 Chrome 驱动（记录、指纹、代理校验、离线合并）')
+    return pid
+
+
+def test_parsers():
+    x_payload = {'data': {'search_by_raw_query': {'search_timeline': {'timeline': {'instructions': [{'entries': [
+        {'content': {'itemContent': {'tweet_results': {'result': {
+            '__typename': 'Tweet', 'rest_id': '1900000000000000001',
+            'core': {'user_results': {'result': {'core': {'screen_name': 'MangaHub'}}}},
+            'views': {'count': '12345'},
+            'legacy': {'full_text': '漫剧合集更新 https://t.co/abc', 'favorite_count': 520, 'retweet_count': 30,
+                       'reply_count': 12, 'created_at': 'Wed Dec 03 08:00:00 +0000 2026',
+                       'extended_entities': {'media': [{'type': 'video'}]}}}}}}},
+        {'content': {'itemContent': {'tweet_results': {'result': {
+            '__typename': 'TweetWithVisibilityResults', 'tweet': {
+                '__typename': 'Tweet', 'rest_id': '1900000000000000002',
+                'core': {'user_results': {'result': {'legacy': {'screen_name': 'Other'}}}},
+                'legacy': {'full_text': '另一条', 'favorite_count': 3}}}}}}},
+    ]}]}}}}}
+    rule = {'mode': 'keyword', 'min_likes': 0}
+    items = browser_collect.parse_x_payloads([x_payload], rule)
+    assert len(items) == 2 and items[0]['url'] == 'https://x.com/MangaHub/status/1900000000000000001'
+    assert items[0]['has_video'] and items[0]['likes'] == 520 and items[0]['views'] == 12345
+    assert items[0]['content'] == '漫剧合集更新'
+    only = browser_collect.parse_x_payloads([x_payload], {'mode': 'account'}, handle='mangahub')
+    assert len(only) == 1
+
+    douyin_payload = {'data': [{'aweme_info': {'aweme_id': '7400000000000000001', 'desc': '吃瓜现场\n第二行',
+                                               'create_time': 1764748800, 'author': {'nickname': '瓜田'},
+                                               'statistics': {'digg_count': 8800, 'comment_count': 120,
+                                                              'share_count': 45, 'play_count': 99999}}}]}
+    items = browser_collect.parse_douyin_payloads([douyin_payload], {'mode': 'keyword'})
+    assert items[0]['title'] == '吃瓜现场' and items[0]['url'].endswith('/7400000000000000001') and items[0]['likes'] == 8800
+
+    weibo = {'ok': 1, 'data': {'cards': [{'card_group': [{'mblog': {
+        'id': '5100000000000001', 'text': '无删减<br/>完整版 <a href="#">链接</a>', 'user': {'screen_name': '博主'},
+        'attitudes_count': '1.2万', 'comments_count': 30, 'reposts_count': 5, 'page_info': {'type': 'video'},
+        'created_at': '12-03'}}]}]}}
+    items = sources.parse_weibo(weibo, {'mode': 'keyword'})
+    assert items[0]['likes'] == 12000 and items[0]['has_video'] and items[0]['content'] == '无删减\n完整版 链接'
+    try:
+        sources.parse_weibo({'ok': 0}, {'mode': 'keyword'})
+        raise AssertionError('应提示需要访客验证')
+    except sources.SourceBlocked:
+        pass
+
+    assert browser_collect.x_handle('https://x.com/Example_1/status/1') == 'Example_1'
+    assert browser_collect.douyin_sec_uid('https://www.douyin.com/user/MS4wLjABAAAAabcdefghijKLMN?from=1').startswith('MS4wLj')
+    assert sources.weibo_uid('https://weibo.com/u/1234567890') == '1234567890'
+    assert sources.to_int('3.5万') == 35000 and sources.to_int('1,234') == 1234 and sources.to_int(None) == 0
+
+    html = ('<div><ol class="trend-card__list"><li><a href="https://twitter.com/search?q=%23A" class="trend-link">#漫剧</a>'
+            '<span class="tweet-count" data-count="15000">15K</span></li><li><a href="x">吃瓜 &amp; 热议</a></li></ol>'
+            '<ol class="trend-card__list"><li><a>旧的</a></li></ol></div>')
+    original = sources.read
+    sources.read = lambda *a, **k: html.encode('utf-8')
+    try:
+        trends = sources.fetch_x_trends('', 'taiwan')
+    finally:
+        sources.read = original
+    assert [t['title'] for t in trends] == ['#漫剧', '吃瓜 & 热议'] and trends[0]['heat'] == 15000
+    ok('热点解析（X GraphQL / 抖音 / 微博 / X 趋势）')
+
+
+def test_hotspot_store_and_job():
+    keywords = store.get_settings()['hotspot_keywords']
+    assert hotspot.classify('某某官宣恋情', keywords) == ('吃瓜', '官宣')
+    assert hotspot.classify('今日天气', keywords) == (None, '')
+
+    fake = {
+        'weibo': ('微博热搜', lambda proxy, region: [
+            sources.make_item(platform='weibo', external_id='hot:A', title='某明星官宣', heat=100, hot_rank=1),
+            sources.make_item(platform='weibo', external_id='hot:B', title='今日天气', heat=50, hot_rank=2)]),
+        'douyin': ('抖音热榜', lambda proxy, region: [
+            sources.make_item(platform='douyin', external_id='hot:C', title='国漫新番定档', heat=80, hot_rank=1)]),
+        'x': ('X 趋势', lambda proxy, region: (_ for _ in ()).throw(OSError('timed out'))),
+    }
+    original = sources.HOTLISTS
+    sources.HOTLISTS = fake
+    try:
+        hotspot.start('manual', {'hotlist': True, 'rules': False})
+        deadline = time.time() + 10
+        while hotspot.job['running'] and time.time() < deadline:
+            time.sleep(0.05)
+        assert not hotspot.job['running'] and hotspot.job['new'] == 2, hotspot.job
+        assert any('X 趋势采集失败' in line for line in hotspot.job['results'])
+        items = hotspot.list_items()
+        assert {i['title'] for i in items} == {'某明星官宣', '国漫新番定档'}
+        assert {i['category'] for i in items} == {'吃瓜', '漫剧'}
+        # 再次采集：去重，只刷新热度，不重复新增
+        hotspot.start('manual', {'hotlist': True, 'rules': False})
+        deadline = time.time() + 10
+        while hotspot.job['running'] and time.time() < deadline:
+            time.sleep(0.05)
+        assert hotspot.job['new'] == 0 and len(hotspot.list_items()) == 2
+    finally:
+        sources.HOTLISTS = original
+
+    first = hotspot.list_items()[0]
+    hotspot.update_items([first['id']], resource_note='https://pan.example.com/s/abc')
+    hotspot.update_items([first['id']], status='ready')
+    refreshed = [i for i in hotspot.list_items() if i['id'] == first['id']][0]
+    assert refreshed['status'] == 'ready' and refreshed['resource_note'].endswith('/abc')
+    expect_error(hotspot.update_items, [first['id']], 'bad', contains='状态')
+    expect_error(hotspot.update_items, [], 'ready', contains='1–1000')
+
+    rule_id = hotspot.save_rule({'platform': 'x', 'mode': 'account', 'target': '@MangaHub', 'category': '漫剧', 'min_likes': 100})
+    expect_error(hotspot.save_rule, {'platform': 'x', 'mode': 'account', 'target': '@MangaHub', 'category': '漫剧'}, contains='相同')
+    expect_error(hotspot.save_rule, {'platform': 'douyin', 'mode': 'account', 'target': 'bad', 'category': '漫剧'}, contains='sec_uid')
+    hotspot.save_rule({'id': rule_id, 'platform': 'x', 'mode': 'account', 'target': '@MangaHub', 'category': '漫剧',
+                       'min_likes': 100, 'enabled': False})
+    assert hotspot.list_rules()[0]['enabled'] is False
+
+    # 规则执行：未设置采集窗口时，X 规则被跳过并记录原因（不访问网络）
+    hotspot.save_rule({'id': rule_id, 'platform': 'x', 'mode': 'account', 'target': '@MangaHub', 'category': '漫剧',
+                       'min_likes': 100, 'enabled': True})
+    hotspot.start('manual', {'hotlist': False, 'rules': True})
+    deadline = time.time() + 10
+    while hotspot.job['running'] and time.time() < deadline:
+        time.sleep(0.05)
+    assert '未设置采集窗口' in hotspot.list_rules()[0]['last_result']
+    hotspot.delete_rule(rule_id)
+    assert hotspot.delete_items([first['id']]) == 1
+    ok('热点入库去重、状态流转、规则 CRUD 与采集任务')
+
+
+def test_http_routes(local_pid):
+    status, state = invoke('GET', '/api/state')
+    assert status == 200 and state['hotspot'] is True and state['local_chrome'] is True and 'hotspot_job' in state
+    token = state['token']
+    status, page = invoke('GET', '/')
+    assert status == 200 and all(k in page for k in ('hotspotsPage', 'settingsPage', 'windowDriverFilter', 'hotRulesDialog'))
+    status, data = invoke('GET', '/api/profiles')
+    assert status == 200 and data['drivers']['bit_online'] is False and any(p['id'] == local_pid for p in data['profiles'])
+    assert any(p.get('fingerprint') for p in data['profiles'])
+    status, data = invoke('GET', '/api/hotspots')
+    assert status == 200 and isinstance(data['items'], list) and isinstance(data['rules'], list)
+
+    status, _ = invoke('POST', '/api/hotspots/collect', {})
+    assert status == 403
+    status, data = invoke('POST', '/api/hotspots/rules/save',
+                          {'platform': 'weibo', 'mode': 'keyword', 'target': '未删减', 'category': '无雾未删减'}, token)
+    assert status == 200 and len(data['rules']) == 1
+    rid = data['id']
+    status, data = invoke('POST', '/api/hotspots/rules/delete', {'id': rid}, token)
+    assert status == 200 and data['rules'] == []
+    status, data = invoke('POST', '/api/hotspots/update', {'ids': [999999], 'status': 'ready'}, token)
+    assert status == 200 and data['changed'] == 0
+    status, data = invoke('POST', '/api/hotspots/stop', {}, token)
+    assert status == 400 and '没有进行中' in data['error']
+    status, data = invoke('POST', '/api/settings', {'hotspot_auto': True, 'hotspot_interval': 45}, token)
+    assert status == 200 and data['settings']['hotspot_interval'] == 45
+    status, data = invoke('POST', '/api/windows/proxy-check', {'id': 'not-local'}, token)
+    assert status == 400 and '代理账密' in data['error']
+    status, data = invoke('POST', '/api/chrome/detect', {}, token)
+    assert status in (200, 400)
+    ok('HTTP 路由（状态、窗口、热点、规则、设置、鉴权）')
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        store.DATA, store.DB = tmp_path, tmp_path / 'test.sqlite3'
+        store.init()
+        wm.init()
+        # 隔离比特浏览器：指向本机不存在的端口，模拟离线
+        import drivers.bitbrowser as bb
+        bb.API = 'http://127.0.0.1:9'
+        test_settings()
+        pid = test_local_driver()
+        test_parsers()
+        test_hotspot_store_and_job()
+        test_http_routes(pid)
+        assert humanize.get_pace('fast').queue_cooldown == (10.0, 25.0)
+        assert [p['id'] for p in platforms.list_platforms()] == ['x', 'bilibili', 'weibo']
+    print(f'ALL_TESTS_PASSED ({len(PASSED)} groups)')
+
+
+if __name__ == '__main__':
+    main()

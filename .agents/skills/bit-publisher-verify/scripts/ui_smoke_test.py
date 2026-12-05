@@ -1,0 +1,148 @@
+"""在真实 Chrome（无头）中加载前端，模拟后端接口，逐一点击四个分区与关键按钮，捕获运行时错误。
+
+只读取本地 static/ 文件，接口全部由 page.route 模拟，不连外网。
+沙箱内启动 Chrome 会卡住，需用 BypassSandbox 运行。新增按钮时请把它加入点击清单。
+"""
+import json
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+STATIC = Path(__file__).resolve().parents[4] / 'static'
+BASE = 'http://127.0.0.1:8766'
+now = time.time()
+SETTINGS = {
+    'humanize_pace': 'standard', 'queue_cooldown': True, 'x_pre_browse': True, 'chrome_path': '',
+    'hotspot_auto': False, 'hotspot_interval': 60, 'hotspot_profile': '', 'hotspot_http_proxy': '',
+    'hotspot_hotlists': {'weibo': True, 'douyin': True, 'x': True}, 'hotspot_x_region': 'taiwan',
+    'hotspot_keywords': {'漫剧': ['漫剧', '短剧'], '吃瓜': ['吃瓜', '官宣'], '无雾未删减': ['未删减']},
+    'hotspot_keep_unmatched': False,
+}
+STATE = {
+    'version': 'test', 'batch_manual_check': True, 'editable_batch': True, 'text_only_batch': True,
+    'bili_batch_options': True, 'bili_cover_folder': True, 'humanize': True, 'pid': 1, 'token': 't',
+    'tasks': [], 'running': False, 'current': None, 'activity': None, 'closing_tasks': [], 'reserved_profiles': [],
+    'window_job': {'running': False, 'results': []}, 'window_sync': '', 'window_sync_revision': 0,
+    'settings': SETTINGS, 'presets': [], 'platforms': [], 'local_chrome': True, 'hotspot': True,
+    'hotspot_job': {'running': False, 'trigger': 'manual', 'started': now - 60, 'finished': now - 30,
+                    'message': '采集完成 · 新增 2 条热点。', 'results': ['微博热搜：抓取 50 条', '采集完成'],
+                    'paused': False, 'new': 2, 'next_auto': None},
+    'hotspot_new_count': 2,
+}
+PROFILES = {'profiles': [
+    {'id': 'lc_0123456789abcdef', 'name': '自建1', 'seq': 10001, 'proxy_ip': '1.2.3.4', 'proxy_user': 'u',
+     'remark': '', 'driver': 'local_chrome', 'fingerprint': '1440×900 · 8 核 · 8GB · zh-CN',
+     'state': 'ready', 'reason': '窗口已创建', 'checked': now},
+], 'drivers': {'bit_online': False, 'bit_error': '', 'bit_count': 0, 'local_count': 1}}
+HOTSPOTS = {'items': [
+    {'id': 1, 'platform': 'weibo', 'source': 'hotlist', 'external_id': 'hot:a', 'category': '吃瓜', 'matched': '官宣',
+     'author': '微博热搜', 'title': '某明星官宣', 'content': '', 'url': 'https://s.weibo.com/', 'likes': 0, 'comments': 0,
+     'shares': 0, 'views': 0, 'heat': 123456, 'hot_rank': 1, 'has_video': False, 'published_at': '',
+     'first_seen': now, 'last_seen': now, 'status': 'new', 'resource_note': ''},
+    {'id': 2, 'platform': 'douyin', 'source': 'keyword', 'external_id': '74', 'category': '漫剧', 'matched': '漫剧',
+     'author': '作者', 'title': '漫剧合集', 'content': '漫剧合集\n第二行', 'url': 'https://www.douyin.com/video/74',
+     'likes': 8800, 'comments': 12, 'shares': 3, 'views': 99999, 'heat': 0, 'hot_rank': 0, 'has_video': True,
+     'published_at': '2026-12-03 10:00', 'first_seen': now, 'last_seen': now, 'status': 'ready',
+     'resource_note': 'https://pan.example.com/s/x'},
+], 'rules': [{'id': 'a' * 32, 'platform': 'x', 'mode': 'keyword', 'target': '漫剧', 'category': '漫剧',
+              'min_likes': 100, 'enabled': True, 'last_run': now, 'last_result': '获取 10 条'}], 'job': STATE['hotspot_job']}
+
+MOCKS = {'/api/state': STATE, '/api/profiles': PROFILES, '/api/hotspots': HOTSPOTS}
+posts = []
+
+
+def handle(route):
+    request = route.request
+    path = request.url[len(BASE):].split('?')[0]
+    files = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
+    if path in files:
+        name, mime = files[path]
+        return route.fulfill(body=(STATIC / name).read_bytes(), content_type=mime + '; charset=utf-8')
+    data = MOCKS.get(path)
+    if request.method == 'POST':
+        posts.append(path)
+        data = {'ok': True, 'settings': SETTINGS, 'rules': HOTSPOTS['rules'], 'path': r'C:\chrome.exe', 'changed': 1}
+    return route.fulfill(body=json.dumps(data or {}, ensure_ascii=False), content_type='application/json')
+
+
+def main():
+    errors = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome', headless=True)
+        page = browser.new_page()
+        page.on('pageerror', lambda exc: errors.append('pageerror: ' + str(exc)))
+        page.on('console', lambda msg: msg.type == 'error' and errors.append('console: ' + msg.text))
+        page.route(BASE + '/**', handle)
+        page.goto(BASE + '/')
+        page.wait_for_timeout(1500)
+
+        checks = [('navHotspots', 'hotspotsPage', '热点雷达'), ('navSettings', 'settingsPage', '策略与设置'),
+                  ('manageWindows', 'windowsPage', '窗口与环境'), ('navTasks', 'tasksPage', '发布工作台')]
+        for nav, section, title in checks:
+            page.click('#' + nav)
+            page.wait_for_timeout(500)
+            assert page.is_visible('#' + section), f'{nav} 点击后 {section} 未显示'
+            assert page.inner_text('#pageTitle') == title
+            print('PASS 导航', title)
+
+        page.click('#navHotspots')
+        page.wait_for_timeout(500)
+        assert page.locator('#hotRows tr').count() == 2, '热点列表应显示 2 条'
+        assert page.locator('#hotCategoryTabs button').count() >= 4
+        page.click('#hotRules')
+        assert page.is_visible('#hotRulesDialog')
+        assert page.locator('#hotRuleRows tr').count() == 1
+        page.click('#hotRulesClose')
+        page.locator('#hotRows input[type=checkbox]').first.check()
+        page.click('[data-hot-status="collecting"]')
+        page.wait_for_timeout(300)
+        assert '/api/hotspots/update' in posts
+        print('PASS 热点雷达：列表、分类、规则弹窗、批量标记')
+
+        page.locator('#hotRows input[type=checkbox]').first.check()
+        page.click('#hotToX')
+        page.wait_for_timeout(500)
+        assert page.is_visible('#batchDialog') and '已从热点带入' in page.inner_text('#batchCaptionStatus')
+        page.click('#batchClose')
+        print('PASS 热点带入 X 批量')
+
+        page.click('#navSettings')
+        page.wait_for_timeout(500)
+        assert '漫剧：漫剧,短剧' in page.input_value('#hotKeywords')
+        assert page.input_value('#hotInterval') == '60'
+        page.click('#chromeDetect')
+        page.wait_for_timeout(300)
+        assert 'chrome.exe' in page.inner_text('#chromeStatus')
+        page.click('#hotSettingsSave')
+        page.wait_for_timeout(300)
+        assert '已保存' in page.inner_text('#hotSettingsStatus')
+        print('PASS 策略与设置：表单回填、检测 Chrome、保存采集设置')
+
+        page.click('#manageWindows')
+        page.wait_for_timeout(500)
+        assert '自建 Chrome' in page.inner_text('#windowList')
+        page.click('#windowCreate')
+        assert page.is_visible('#driverFields') and page.is_visible('#localFields')
+        page.select_option('#windowDriver', 'bitbrowser')
+        assert not page.is_visible('#localFields')
+        page.click('#windowsClose')
+        print('PASS 窗口与环境：驱动列与新建表单')
+
+        page.goto(BASE + '/#settings')
+        page.wait_for_timeout(800)
+        assert page.is_visible('#settingsPage') and '漫剧' in page.input_value('#hotKeywords')
+        print('PASS 修改地址栏锚点可切换分区')
+        page.click('#navHotspots')
+        page.reload()
+        page.wait_for_timeout(1500)
+        assert page.is_visible('#hotspotsPage') and page.locator('#hotRows tr').count() == 2
+        print('PASS 刷新后停留在原分区并正常加载')
+        browser.close()
+    if errors:
+        raise AssertionError('前端运行时错误：\n' + '\n'.join(errors))
+    print('UI_TESTS_PASSED')
+
+
+if __name__ == '__main__':
+    main()
