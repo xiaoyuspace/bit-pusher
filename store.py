@@ -42,7 +42,8 @@ def init():
           created REAL,updated REAL);
         CREATE TABLE IF NOT EXISTS hotspot_rules(id TEXT PRIMARY KEY,platform TEXT NOT NULL,mode TEXT NOT NULL,
           target TEXT NOT NULL,category TEXT NOT NULL,min_likes INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,
-          last_run REAL,last_result TEXT NOT NULL DEFAULT '',created REAL,UNIQUE(platform,mode,target));
+          options TEXT NOT NULL DEFAULT '{}',last_run REAL,last_result TEXT NOT NULL DEFAULT '',created REAL,
+          UNIQUE(platform,mode,target));
         CREATE TABLE IF NOT EXISTS hotspots(id INTEGER PRIMARY KEY AUTOINCREMENT,platform TEXT NOT NULL,source TEXT NOT NULL,
           external_id TEXT NOT NULL,category TEXT NOT NULL DEFAULT '其他',matched TEXT NOT NULL DEFAULT '',
           author TEXT NOT NULL DEFAULT '',title TEXT NOT NULL DEFAULT '',content TEXT NOT NULL DEFAULT '',
@@ -59,6 +60,9 @@ def init():
             db.execute("ALTER TABLE tasks ADD COLUMN bili_tags TEXT NOT NULL DEFAULT ''")
         if 'bili_options' not in columns:
             db.execute("ALTER TABLE tasks ADD COLUMN bili_options TEXT NOT NULL DEFAULT '{}'")
+        rule_columns = {r['name'] for r in db.execute('PRAGMA table_info(hotspot_rules)')}
+        if 'options' not in rule_columns:
+            db.execute("ALTER TABLE hotspot_rules ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
         db.execute("UPDATE tasks SET state='unknown',message='服务在提交期间中断；请核实账号时间线，禁止自动重试。' WHERE state='submitting'")
         db.execute("UPDATE tasks SET state='failed',message='服务中断，任务未提交。检查后可重新排队。' WHERE state IN ('preparing','uploading')")
         db.execute("UPDATE tasks SET state='draft',message='服务重启后已恢复草稿，请重新选择执行。' WHERE state='queued'")
@@ -245,10 +249,14 @@ def resolve(task_id, url):
 
 
 DEFAULT_HOTSPOT_KEYWORDS = {
-    '漫剧': ['漫剧', '短剧', '动漫', '国漫', '漫画', '番剧', '动画'],
-    '吃瓜': ['吃瓜', '塌房', '官宣', '离婚', '出轨', '恋情', '曝光', '实锤', '翻车', '热议', '回应'],
-    '无雾未删减': ['无雾', '未删减', '无删减', '完整版', '加长版', '导演剪辑'],
+    '无雾未删减漫剧': ['无雾', '未删减', '无删减', '去圣光', '无圣光', '无修', '无修版', '完整版', '删减片段', '加长版'],
+    '海外版漫剧': ['海外版漫剧', '海外版', '海外漫剧', '国际版', '外网漫剧', '海外短剧', '韩漫', '生肉', '英字'],
+    '抓三': ['抓三', '抓小三', '原配', '小三', '捉奸', '正宫', '手撕小三', '街头抓三', '现场抓三', '第三者'],
+    '漫剧': ['漫剧', '短剧', '动漫', '国漫', '动态漫', '漫画', '番剧', '动画', '全集', '合集'],
+    '吃瓜': ['吃瓜', '塌房', '官宣', '离婚', '出轨', '恋情', '曝光', '实锤', '翻车', '黑料', '爆料', '热议', '回应', '反转'],
 }
+
+DEFAULT_HOTSPOT_EXCLUDE = ['招聘', '股市', 'A股', '基金', '天气预报', '气象']
 
 DEFAULT_SETTINGS = {
     'humanize_pace': 'standard',
@@ -259,10 +267,12 @@ DEFAULT_SETTINGS = {
     'hotspot_interval': 60,
     'hotspot_profile': '',
     'hotspot_http_proxy': '',
-    'hotspot_hotlists': {'weibo': True, 'douyin': True, 'x': True},
+    'hotspot_use_window_proxy': True,
+    'hotspot_hotlists': {'weibo': True, 'douyin': True, 'bilibili': True, 'x': True},
     'hotspot_x_region': 'taiwan',
     'hotspot_keywords': DEFAULT_HOTSPOT_KEYWORDS,
-    'hotspot_keep_unmatched': False,
+    'hotspot_exclude_keywords': DEFAULT_HOTSPOT_EXCLUDE,
+    'hotspot_keep_unmatched': True,
 }
 
 PRESET_LIMITS = {
@@ -327,9 +337,23 @@ def _v_http_proxy(value):
 
 
 def _v_hotlists(value):
-    if not isinstance(value, dict) or any(k not in ('weibo', 'douyin', 'x') or type(v) is not bool for k, v in value.items()):
+    keys = ('weibo', 'douyin', 'bilibili', 'x')
+    if not isinstance(value, dict) or any(k not in keys or type(v) is not bool for k, v in value.items()):
         raise ValueError('热榜开关格式无效。')
-    return {key: value.get(key, False) for key in ('weibo', 'douyin', 'x')}
+    return {key: value.get(key, False) for key in keys}
+
+
+def _v_exclude_keywords(value):
+    if not isinstance(value, list) or len(value) > 80:
+        raise ValueError('排除关键词最多设置 80 个。')
+    items = []
+    for word in value:
+        if not isinstance(word, str) or not 1 <= len(word.strip()) <= 30:
+            raise ValueError('每个排除关键词长度为 1–30 字。')
+        cleaned = word.strip()
+        if cleaned not in items:
+            items.append(cleaned)
+    return items
 
 
 def _v_region(value):
@@ -367,9 +391,11 @@ SETTING_VALIDATORS = {
     'hotspot_interval': _v_int('采集间隔（分钟）', 15, 720),
     'hotspot_profile': _v_profile,
     'hotspot_http_proxy': _v_http_proxy,
+    'hotspot_use_window_proxy': _v_bool('借用窗口代理'),
     'hotspot_hotlists': _v_hotlists,
     'hotspot_x_region': _v_region,
     'hotspot_keywords': _v_keywords,
+    'hotspot_exclude_keywords': _v_exclude_keywords,
     'hotspot_keep_unmatched': _v_bool('保留未命中热榜'),
 }
 

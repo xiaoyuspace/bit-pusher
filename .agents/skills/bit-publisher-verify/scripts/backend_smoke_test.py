@@ -71,15 +71,20 @@ def invoke(method, path, payload=None, token=None):
 def test_settings():
     s = store.get_settings()
     assert s['humanize_pace'] == 'standard' and s['hotspot_interval'] == 60 and s['hotspot_auto'] is False
-    assert set(s['hotspot_keywords']) == {'漫剧', '吃瓜', '无雾未删减'}
+    assert set(s['hotspot_keywords']) == {'无雾未删减漫剧', '海外版漫剧', '抓三', '漫剧', '吃瓜'}
+    assert s['hotspot_keep_unmatched'] is True and s['hotspot_use_window_proxy'] is True
+    assert 'bilibili' in s['hotspot_hotlists'] and '招聘' in s['hotspot_exclude_keywords']
     s = store.update_settings({'humanize_pace': 'fast', 'hotspot_interval': 30, 'hotspot_hotlists': {'x': False}})
     assert s['humanize_pace'] == 'fast' and s['hotspot_interval'] == 30
-    assert s['hotspot_hotlists'] == {'weibo': False, 'douyin': False, 'x': False}
-    store.update_settings({'hotspot_hotlists': {'weibo': True, 'douyin': True, 'x': True}})
+    assert s['hotspot_hotlists'] == {'weibo': False, 'douyin': False, 'bilibili': False, 'x': False}
+    store.update_settings({'hotspot_hotlists': {'weibo': True, 'douyin': True, 'bilibili': True, 'x': True},
+                           'hotspot_exclude_keywords': ['招聘', '广告']})
+    assert store.get_settings()['hotspot_exclude_keywords'] == ['招聘', '广告']
     expect_error(store.update_settings, {'hotspot_interval': 5}, contains='15–720')
     expect_error(store.update_settings, {'hotspot_http_proxy': 'socks5://1.2.3.4:1080'}, contains='HTTP 代理')
     expect_error(store.update_settings, {'chrome_path': r'C:\Windows\notepad.exe'}, contains='chrome.exe')
     expect_error(store.update_settings, {'hotspot_keywords': {'坏：名': ['a']}}, contains='冒号')
+    expect_error(store.update_settings, {'hotspot_exclude_keywords': 'bad'}, contains='排除关键词')
     expect_error(store.update_settings, {'unknown_key': 1}, contains='未知配置项')
     store.update_settings({'hotspot_http_proxy': 'http://127.0.0.1:7890', 'hotspot_profile': 'lc_0123456789abcdef'})
     assert store.get_settings()['hotspot_http_proxy'] == 'http://127.0.0.1:7890'
@@ -183,13 +188,25 @@ def test_parsers():
         pass
 
     assert browser_collect.x_handle('https://x.com/Example_1/status/1') == 'Example_1'
+    assert browser_collect.x_list_id('https://x.com/i/lists/1823456789012345678') == '1823456789012345678'
     assert browser_collect.douyin_sec_uid('https://www.douyin.com/user/MS4wLjABAAAAabcdefghijKLMN?from=1').startswith('MS4wLj')
     assert sources.weibo_uid('https://weibo.com/u/1234567890') == '1234567890'
+    assert sources.bilibili_mid('https://space.bilibili.com/987654321') == '987654321'
     assert sources.to_int('3.5万') == 35000 and sources.to_int('1,234') == 1234 and sources.to_int(None) == 0
+
+    from datetime import datetime as _dt
+    q = browser_collect.build_x_search_query(
+        {'target': '海外版漫剧', 'min_likes': 50, 'options': {'video_only': True, 'lang': 'zh', 'days': 3}},
+        today=_dt(2026, 12, 5),
+    )
+    assert 'min_faves:50' in q and 'filter:videos' in q and 'lang:zh' in q and 'since:2026-12-02' in q
 
     html = ('<div><ol class="trend-card__list"><li><a href="https://twitter.com/search?q=%23A" class="trend-link">#漫剧</a>'
             '<span class="tweet-count" data-count="15000">15K</span></li><li><a href="x">吃瓜 &amp; 热议</a></li></ol>'
             '<ol class="trend-card__list"><li><a>旧的</a></li></ol></div>')
+    gdt_html = '<table class="trends"><tr><td><a class="string">#海外版漫剧</a><span class="desc">25K tweets</span></td></tr></table>'
+    assert [t['title'] for t in sources.parse_getdaytrends(gdt_html)] == ['#海外版漫剧']
+    assert sources.parse_getdaytrends(gdt_html)[0]['heat'] == 25000
     original = sources.read
     sources.read = lambda *a, **k: html.encode('utf-8')
     try:
@@ -197,21 +214,60 @@ def test_parsers():
     finally:
         sources.read = original
     assert [t['title'] for t in trends] == ['#漫剧', '吃瓜 & 热议'] and trends[0]['heat'] == 15000
-    ok('热点解析（X GraphQL / 抖音 / 微博 / X 趋势）')
+
+    # 免登录 X 推文发现 + FxTwitter 解析
+    ddg_html = '<a href="https://x.com/DramaBot/status/1900000000000000099">post</a>'
+    assert sources.extract_x_status_links(ddg_html) == [('DramaBot', '1900000000000000099')]
+    fx_item = sources.parse_fxtwitter({'tweet': {
+        'id': '1900000000000000099', 'text': '无雾未删减漫剧全集', 'likes': 888, 'replies': 20, 'retweets': 50,
+        'views': 99000, 'author': {'screen_name': 'DramaBot'}, 'media': {'videos': [{'url': 'v.mp4'}]},
+    }}, {'mode': 'keyword'})
+    assert fx_item['has_video'] is True and fx_item['likes'] == 888 and fx_item['author'] == '@DramaBot'
+
+    # B 站热门 / 热搜 / 搜索解析
+    bili_pop = sources.parse_bilibili_popular({'data': {'list': [
+        {'bvid': 'BV1xx411c7mD', 'title': '海外版漫剧全集', 'owner': {'name': '漫剧君'}, 'tname': '动画',
+         'desc': '无删减', 'pubdate': 1764748800, 'stat': {'view': 50000, 'like': 2300, 'reply': 88, 'share': 40}},
+    ]}})
+    assert len(bili_pop) == 1 and bili_pop[0]['has_video'] is True and bili_pop[0]['views'] == 50000
+    assert sources.parse_bilibili_hotword({'list': [{'show_name': '抓小三名场面'}]})[0]['title'] == '抓小三名场面'
+    bili_s = sources.parse_bilibili_search({'code': 0, 'data': {'result': [
+        {'bvid': 'BV1aa411c7mD', 'title': '<em>漫剧</em>合集', 'author': 'UP1', 'play': '2.1万', 'like': 500, 'review': 12},
+    ]}}, {'mode': 'keyword'})
+    assert bili_s[0]['title'] == '漫剧合集' and bili_s[0]['views'] == 21000
+
+    # 微博文娱榜 + 抖音上升热点解析
+    wb_ent = sources.parse_weibo_mobile_hot({'data': {'cards': [{'card_group': [
+        {'desc': '街头抓三热议', 'desc_extr': '120万', 'icon_desc': '热'}]}]}}, '微博文娱')
+    assert wb_ent[0]['author'] == '微博文娱' and wb_ent[0]['heat'] == 1200000
+    dy_hot = sources.parse_douyin_hot_data({'data': {
+        'word_list': [{'word': '漫剧爆火', 'sentence_id': '1', 'hot_value': 9999}],
+        'trending_list': [{'word': '抓三现场', 'sentence_id': '2', 'hot_value': 5555}],
+    }})
+    assert {i['author'] for i in dy_hot} == {'抖音热榜', '抖音上升热点'}
+    ok('热点解析（X GraphQL/FxTwitter/多源趋势 / 抖音+上升 / 微博+文娱 / B站热门+搜索）')
 
 
 def test_hotspot_store_and_job():
     keywords = store.get_settings()['hotspot_keywords']
     assert hotspot.classify('某某官宣恋情', keywords) == ('吃瓜', '官宣')
+    assert hotspot.classify('海外版漫剧全集更新', keywords) == ('海外版漫剧', '海外版漫剧')
+    assert hotspot.classify('无雾未删减漫剧合集', keywords) == ('无雾未删减漫剧', '无雾')
+    assert hotspot.classify('原配街头抓三现场', keywords) == ('抓三', '抓三')
     assert hotspot.classify('今日天气', keywords) == (None, '')
+    assert hotspot.is_excluded('某公司招聘广告', ['招聘', '广告']) is True
 
     fake = {
-        'weibo': ('微博热搜', lambda proxy, region: [
-            sources.make_item(platform='weibo', external_id='hot:A', title='某明星官宣', heat=100, hot_rank=1),
-            sources.make_item(platform='weibo', external_id='hot:B', title='今日天气', heat=50, hot_rank=2)]),
-        'douyin': ('抖音热榜', lambda proxy, region: [
-            sources.make_item(platform='douyin', external_id='hot:C', title='国漫新番定档', heat=80, hot_rank=1)]),
-        'x': ('X 趋势', lambda proxy, region: (_ for _ in ()).throw(OSError('timed out'))),
+        'weibo': ('微博热搜+文娱', lambda proxy, region, socks=None: [
+            sources.make_item(platform='weibo', external_id='hot:A', title='某明星官宣恋情', heat=100, hot_rank=1),
+            sources.make_item(platform='weibo', external_id='hot:AD', title='某公司招聘启事', heat=90, hot_rank=2),
+            sources.make_item(platform='weibo', external_id='hot:B', title='今日普通新闻', heat=50, hot_rank=3)]),
+        'douyin': ('抖音热榜+上升', lambda proxy, region, socks=None: [
+            sources.make_item(platform='douyin', external_id='hot:C', title='某明星官宣恋情实锤', heat=80, hot_rank=1),
+            sources.make_item(platform='douyin', external_id='hot:D', title='国漫新番定档', heat=70, hot_rank=2)]),
+        'bilibili': ('B 站热门+热搜', lambda proxy, region, socks=None: [
+            sources.make_item(platform='bilibili', external_id='bv:BV1', title='海外版漫剧高能剪辑', heat=60000, hot_rank=1, has_video=True)]),
+        'x': ('X 趋势', lambda proxy, region, socks=None: (_ for _ in ()).throw(OSError('timed out'))),
     }
     original = sources.HOTLISTS
     sources.HOTLISTS = fake
@@ -220,17 +276,21 @@ def test_hotspot_store_and_job():
         deadline = time.time() + 10
         while hotspot.job['running'] and time.time() < deadline:
             time.sleep(0.05)
-        assert not hotspot.job['running'] and hotspot.job['new'] == 2, hotspot.job
+        # 招聘广告被排除；今日普通新闻保留在「其他」；共 5 条入池
+        assert not hotspot.job['running'] and hotspot.job['new'] == 5, hotspot.job
         assert any('X 趋势采集失败' in line for line in hotspot.job['results'])
         items = hotspot.list_items()
-        assert {i['title'] for i in items} == {'某明星官宣', '国漫新番定档'}
-        assert {i['category'] for i in items} == {'吃瓜', '漫剧'}
+        assert '某公司招聘启事' not in {i['title'] for i in items}
+        assert {'吃瓜', '漫剧', '海外版漫剧', '其他'} <= {i['category'] for i in items}
+        # 跨平台共振：微博与抖音都有「某明星官宣恋情」
+        weibo_star = [i for i in items if i['external_id'] == 'hot:A'][0]
+        assert 'douyin' in weibo_star['cross_platforms'], weibo_star
         # 再次采集：去重，只刷新热度，不重复新增
         hotspot.start('manual', {'hotlist': True, 'rules': False})
         deadline = time.time() + 10
         while hotspot.job['running'] and time.time() < deadline:
             time.sleep(0.05)
-        assert hotspot.job['new'] == 0 and len(hotspot.list_items()) == 2
+        assert hotspot.job['new'] == 0 and len(hotspot.list_items()) == 5
     finally:
         sources.HOTLISTS = original
 
@@ -242,24 +302,49 @@ def test_hotspot_store_and_job():
     expect_error(hotspot.update_items, [first['id']], 'bad', contains='状态')
     expect_error(hotspot.update_items, [], 'ready', contains='1–1000')
 
-    rule_id = hotspot.save_rule({'platform': 'x', 'mode': 'account', 'target': '@MangaHub', 'category': '漫剧', 'min_likes': 100})
-    expect_error(hotspot.save_rule, {'platform': 'x', 'mode': 'account', 'target': '@MangaHub', 'category': '漫剧'}, contains='相同')
+    # 规则 CRUD（含 X 列表、B站与 options）
+    rule_id = hotspot.save_rule({'platform': 'x', 'mode': 'list', 'target': 'https://x.com/i/lists/1823456789012345678',
+                                 'category': '海外版漫剧', 'min_likes': 50,
+                                 'options': {'video_only': True, 'sort': 'latest', 'days': 7, 'lang': 'zh'}})
+    expect_error(hotspot.save_rule, {'platform': 'weibo', 'mode': 'list', 'target': '12345678', 'category': '吃瓜'}, contains='只有 X')
     expect_error(hotspot.save_rule, {'platform': 'douyin', 'mode': 'account', 'target': 'bad', 'category': '漫剧'}, contains='sec_uid')
-    hotspot.save_rule({'id': rule_id, 'platform': 'x', 'mode': 'account', 'target': '@MangaHub', 'category': '漫剧',
-                       'min_likes': 100, 'enabled': False})
-    assert hotspot.list_rules()[0]['enabled'] is False
+    saved_rule = hotspot.list_rules()[0]
+    assert saved_rule['options']['video_only'] is True and saved_rule['options']['days'] == 7
 
-    # 规则执行：未设置采集窗口时，X 规则被跳过并记录原因（不访问网络）
-    hotspot.save_rule({'id': rule_id, 'platform': 'x', 'mode': 'account', 'target': '@MangaHub', 'category': '漫剧',
-                       'min_likes': 100, 'enabled': True})
-    hotspot.start('manual', {'hotlist': False, 'rules': True})
-    deadline = time.time() + 10
-    while hotspot.job['running'] and time.time() < deadline:
-        time.sleep(0.05)
-    assert '未设置采集窗口' in hotspot.list_rules()[0]['last_result']
+    # 规则执行：未设采集窗口时，X 列表规则跳过并提示；X 关键词自动走免登录链路（mock）
+    kw_id = hotspot.save_rule({'platform': 'x', 'mode': 'keyword', 'target': '抓三 现场', 'category': '抓三',
+                               'min_likes': 10, 'options': {'video_only': True, 'sort': 'top', 'days': 7, 'lang': 'zh'}})
+    orig_x_nologin = sources.fetch_x_rule_nologin
+    sources.fetch_x_rule_nologin = lambda rule, proxy='', socks_upstream=None: [
+        sources.make_item(platform='x', source='keyword', external_id='x999', author='@Gua',
+                          title='抓三现场视频', content='抓三现场视频', url='https://x.com/Gua/status/999',
+                          likes=120, has_video=True),
+        sources.make_item(platform='x', source='keyword', external_id='x998', author='@Text',
+                          title='纯文字无视频', content='纯文字', url='https://x.com/Text/status/998',
+                          likes=200, has_video=False),
+    ]
+    try:
+        hotspot.start('manual', {'hotlist': False, 'rules': True})
+        deadline = time.time() + 10
+        while hotspot.job['running'] and time.time() < deadline:
+            time.sleep(0.05)
+    finally:
+        sources.fetch_x_rule_nologin = orig_x_nologin
+    by_id = {r['id']: r for r in hotspot.list_rules()}
+    assert '采集窗口' in by_id[rule_id]['last_result']
+    assert '免登录' in by_id[kw_id]['last_result'] and '达标 1 条' in by_id[kw_id]['last_result'], by_id[kw_id]
     hotspot.delete_rule(rule_id)
+    hotspot.delete_rule(kw_id)
+
+    # 五赛道预设规则包一键导入与去重
+    imported = hotspot.import_preset_rules('all')
+    assert imported['added'] >= 15 and imported['skipped'] == 0
+    again = hotspot.import_preset_rules('manju')
+    assert again['added'] == 0 and again['skipped'] >= 4
+    for r in hotspot.list_rules():
+        hotspot.delete_rule(r['id'])
     assert hotspot.delete_items([first['id']]) == 1
-    ok('热点入库去重、状态流转、规则 CRUD 与采集任务')
+    ok('热点入库去重、排除词、跨平台共振、免登录 X 规则与五赛道预设包')
 
 
 def test_http_routes(local_pid):
@@ -272,12 +357,16 @@ def test_http_routes(local_pid):
     assert status == 200 and data['drivers']['bit_online'] is False and any(p['id'] == local_pid for p in data['profiles'])
     assert any(p.get('fingerprint') for p in data['profiles'])
     status, data = invoke('GET', '/api/hotspots')
-    assert status == 200 and isinstance(data['items'], list) and isinstance(data['rules'], list)
+    assert status == 200 and isinstance(data['items'], list) and isinstance(data['rules'], list) and len(data['preset_packs']) == 5
 
     status, _ = invoke('POST', '/api/hotspots/collect', {})
     assert status == 403
+    status, data = invoke('POST', '/api/hotspots/rules/presets', {'pack': 'zhuasan'}, token)
+    assert status == 200 and data['added'] >= 3
+    for r in data['rules']:
+        invoke('POST', '/api/hotspots/rules/delete', {'id': r['id']}, token)
     status, data = invoke('POST', '/api/hotspots/rules/save',
-                          {'platform': 'weibo', 'mode': 'keyword', 'target': '未删减', 'category': '无雾未删减'}, token)
+                          {'platform': 'weibo', 'mode': 'keyword', 'target': '未删减', 'category': '无雾未删减漫剧'}, token)
     assert status == 200 and len(data['rules']) == 1
     rid = data['id']
     status, data = invoke('POST', '/api/hotspots/rules/delete', {'id': rid}, token)

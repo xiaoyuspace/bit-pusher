@@ -15,9 +15,12 @@ now = time.time()
 SETTINGS = {
     'humanize_pace': 'standard', 'queue_cooldown': True, 'x_pre_browse': True, 'chrome_path': '',
     'hotspot_auto': False, 'hotspot_interval': 60, 'hotspot_profile': '', 'hotspot_http_proxy': '',
-    'hotspot_hotlists': {'weibo': True, 'douyin': True, 'x': True}, 'hotspot_x_region': 'taiwan',
-    'hotspot_keywords': {'漫剧': ['漫剧', '短剧'], '吃瓜': ['吃瓜', '官宣'], '无雾未删减': ['未删减']},
-    'hotspot_keep_unmatched': False,
+    'hotspot_use_window_proxy': True,
+    'hotspot_hotlists': {'weibo': True, 'douyin': True, 'bilibili': True, 'x': True}, 'hotspot_x_region': 'taiwan',
+    'hotspot_keywords': {'无雾未删减漫剧': ['无雾', '未删减'], '海外版漫剧': ['海外版漫剧'], '抓三': ['抓三'],
+                         '漫剧': ['漫剧', '短剧'], '吃瓜': ['吃瓜', '官宣']},
+    'hotspot_exclude_keywords': ['招聘', '广告'],
+    'hotspot_keep_unmatched': True,
 }
 STATE = {
     'version': 'test', 'batch_manual_check': True, 'editable_batch': True, 'text_only_batch': True,
@@ -42,16 +45,17 @@ PROFILES = {'profiles': [
 ], 'drivers': {'bit_online': False, 'bit_error': '', 'bit_count': 0, 'local_count': 2}}
 HOTSPOTS = {'items': [
     {'id': 1, 'platform': 'weibo', 'source': 'hotlist', 'external_id': 'hot:a', 'category': '吃瓜', 'matched': '官宣',
-     'author': '微博热搜', 'title': '某明星官宣', 'content': '', 'url': 'https://s.weibo.com/', 'likes': 0, 'comments': 0,
+     'author': '微博文娱', 'title': '某明星官宣', 'content': '', 'url': 'https://s.weibo.com/', 'likes': 0, 'comments': 0,
      'shares': 0, 'views': 0, 'heat': 123456, 'hot_rank': 1, 'has_video': False, 'published_at': '',
-     'first_seen': now, 'last_seen': now, 'status': 'new', 'resource_note': ''},
-    {'id': 2, 'platform': 'douyin', 'source': 'keyword', 'external_id': '74', 'category': '漫剧', 'matched': '漫剧',
-     'author': '作者', 'title': '漫剧合集', 'content': '漫剧合集\n第二行', 'url': 'https://www.douyin.com/video/74',
-     'likes': 8800, 'comments': 12, 'shares': 3, 'views': 99999, 'heat': 0, 'hot_rank': 0, 'has_video': True,
+     'first_seen': now, 'last_seen': now, 'status': 'new', 'resource_note': '', 'cross_platforms': ['douyin']},
+    {'id': 2, 'platform': 'bilibili', 'source': 'hotlist', 'external_id': 'bv:74', 'category': '海外版漫剧', 'matched': '海外版漫剧',
+     'author': '漫剧UP', 'title': '海外版漫剧合集', 'content': '漫剧合集\n第二行', 'url': 'https://www.bilibili.com/video/BV1',
+     'likes': 8800, 'comments': 12, 'shares': 3, 'views': 99999, 'heat': 99999, 'hot_rank': 1, 'has_video': True,
      'published_at': '2026-12-03 10:00', 'first_seen': now, 'last_seen': now, 'status': 'ready',
-     'resource_note': 'https://pan.example.com/s/x'},
-], 'rules': [{'id': 'a' * 32, 'platform': 'x', 'mode': 'keyword', 'target': '漫剧', 'category': '漫剧',
-              'min_likes': 100, 'enabled': True, 'last_run': now, 'last_result': '获取 10 条'}], 'job': STATE['hotspot_job']}
+     'resource_note': 'https://pan.example.com/s/x', 'cross_platforms': []},
+], 'rules': [{'id': 'a' * 32, 'platform': 'x', 'mode': 'keyword', 'target': '海外版漫剧', 'category': '海外版漫剧',
+              'min_likes': 20, 'enabled': True, 'options': {'video_only': True, 'sort': 'top', 'days': 7, 'lang': 'zh'},
+              'last_run': now, 'last_result': '免登录·获取 10 条'}], 'job': STATE['hotspot_job']}
 
 MOCKS = {'/api/state': STATE, '/api/profiles': PROFILES, '/api/hotspots': HOTSPOTS}
 posts = []
@@ -72,7 +76,8 @@ def handle(route):
             post_payloads.append((path, request.post_data_json))
         except Exception:
             post_payloads.append((path, None))
-        data = {'ok': True, 'settings': SETTINGS, 'rules': HOTSPOTS['rules'], 'path': r'C:\chrome.exe', 'changed': 1}
+        data = {'ok': True, 'settings': SETTINGS, 'rules': HOTSPOTS['rules'], 'path': r'C:\chrome.exe',
+                'changed': 1, 'added': 18, 'skipped': 0}
     return route.fulfill(body=json.dumps(data or {}, ensure_ascii=False), content_type='application/json')
 
 
@@ -99,16 +104,29 @@ def main():
         page.click('#navHotspots')
         page.wait_for_timeout(500)
         assert page.locator('#hotRows tr').count() == 2, '热点列表应显示 2 条'
-        assert page.locator('#hotCategoryTabs button').count() >= 4
+        assert '跨平台共振' in page.inner_text('#hotRows') and '搜网盘' in page.inner_text('#hotRows')
+        assert page.locator('#hotCategoryTabs button').count() >= 6
+        page.check('#hotVideoOnly')
+        assert page.locator('#hotRows tr').count() == 1, '仅看含视频应筛出 1 条'
+        page.uncheck('#hotVideoOnly')
+        assert page.locator('#hotRows tr').count() == 2
         page.click('#hotRules')
         assert page.is_visible('#hotRulesDialog')
         assert page.locator('#hotRuleRows tr').count() == 1
+        assert page.is_visible('#ruleLangField')
+        page.select_option('#rulePlatform', 'bilibili')
+        assert not page.is_visible('#ruleLangField')
+        page.select_option('#rulePlatform', 'x')
+        page.select_option('#ruleMode', 'list')
+        page.click('[data-preset-pack="all"]')
+        page.wait_for_timeout(300)
+        assert '/api/hotspots/rules/presets' in posts and '已导入 18 条' in page.inner_text('#ruleStatus')
         page.click('#hotRulesClose')
         page.locator('#hotRows input[type=checkbox]').first.check()
         page.click('[data-hot-status="collecting"]')
         page.wait_for_timeout(300)
         assert '/api/hotspots/update' in posts
-        print('PASS 热点雷达：列表、分类、规则弹窗、批量标记')
+        print('PASS 热点雷达：五赛道分类、视频筛选、跨平台共振、预设包导入、X 列表与批量标记')
 
         page.locator('#hotRows input[type=checkbox]').first.check()
         page.click('#hotToX')
@@ -119,7 +137,9 @@ def main():
 
         page.click('#navSettings')
         page.wait_for_timeout(500)
-        assert '漫剧：漫剧,短剧' in page.input_value('#hotKeywords')
+        assert '海外版漫剧：海外版漫剧' in page.input_value('#hotKeywords')
+        assert '招聘,广告' == page.input_value('#hotExcludeKeywords')
+        assert page.is_checked('#hotListBili') and page.is_checked('#hotUseWindowProxy')
         assert page.input_value('#hotInterval') == '60'
         page.click('#chromeDetect')
         page.wait_for_timeout(300)

@@ -8,7 +8,7 @@
 </div>
 <p class="hot-job" id="hotJob" role="status"></p>
 <section class="panel">
-  <div class="toolbar"><input type="search" id="hotSearch" placeholder="搜索标题、正文、作者或资源备注" aria-label="搜索热点"><select id="hotPlatform" aria-label="筛选平台"><option value="all">全部平台</option><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="weibo">微博</option></select><select id="hotStatus" aria-label="筛选状态"><option value="active">待处理（新发现 / 找资源 / 就绪）</option><option value="all">全部状态</option><option value="new">新发现</option><option value="collecting">找资源中</option><option value="ready">素材就绪</option><option value="published">已发布</option><option value="ignored">已忽略</option></select><select id="hotSort" aria-label="排序"><option value="time">按采集时间</option><option value="hot">按热度</option></select><span id="hotCount"></span></div>
+  <div class="toolbar"><input type="search" id="hotSearch" placeholder="搜索标题、正文、作者或资源备注" aria-label="搜索热点"><select id="hotPlatform" aria-label="筛选平台"><option value="all">全部平台</option><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="weibo">微博</option><option value="bilibili">B 站</option></select><select id="hotStatus" aria-label="筛选状态"><option value="active">待处理（新发现 / 找资源 / 就绪）</option><option value="all">全部状态</option><option value="new">新发现</option><option value="collecting">找资源中</option><option value="ready">素材就绪</option><option value="published">已发布</option><option value="ignored">已忽略</option></select><select id="hotSort" aria-label="排序"><option value="time">按采集时间</option><option value="hot">按热度 / 共振</option><option value="likes">按点赞数</option></select><label class="inline-check"><input type="checkbox" id="hotVideoOnly"> 仅看含视频</label><span id="hotCount"></span></div>
   <div class="bulk-bar"><label><input type="checkbox" id="hotAll"> 全选筛选结果</label><strong id="hotSelection">已选 0 项</strong><button type="button" data-hot-status="collecting">找资源中</button><button type="button" data-hot-status="ready">素材就绪</button><button type="button" data-hot-status="published">已发布</button><button type="button" data-hot-status="ignored">忽略</button><button type="button" id="hotDelete" class="danger">删除</button><span class="bulk-sep"></span><button type="button" id="hotToX">带入 X 批量文案</button><button type="button" id="hotToBili">带入 B 站标题</button></div>
   <div class="table-wrap"><table class="hot-table"><thead><tr><th></th><th>来源</th><th>热点内容</th><th>分类</th><th>热度指标</th><th>状态</th><th>资源备注（网盘链接 / 素材路径）</th></tr></thead><tbody id="hotRows"></tbody></table></div>
   <div id="hotEmpty" class="empty-block"><h3>暂无热点</h3><p>点击「一键采集」抓取免登录热榜，或在「规则管理」中添加关键词与对标博主。</p></div>
@@ -55,7 +55,7 @@
   </section>
   <section class="panel settings-card wide">
     <h2>热点采集</h2>
-    <p class="card-desc">免登录热榜直接抓取公开接口；关键词与对标博主中的 X、抖音规则在「采集窗口」中执行，建议使用与发帖号隔离的专用账号。抖音出现人机验证时会暂停，需要你在窗口中手动完成。</p>
+    <p class="card-desc">免登录热榜覆盖微博（主榜+文娱）、抖音（热榜+上升）、B 站（热门+热搜+动画/影视）与 X 多源趋势；未设采集窗口时，X 关键词和 B 站、微博规则也能走免登录链路；绑定采集窗口后可直采 X 列表、视频过滤、X 趋势与抖音排序。</p>
     <div class="settings-row">
       <label class="check"><input type="checkbox" id="hotAuto"> 后台定时采集</label>
       <label class="field inline">间隔（分钟）<input id="hotInterval" type="number" min="15" max="720" step="5"></label>
@@ -63,14 +63,17 @@
     </div>
     <div class="settings-row">
       <span class="field-label">免登录热榜</span>
-      <label class="check"><input type="checkbox" id="hotListWeibo"> 微博热搜</label>
-      <label class="check"><input type="checkbox" id="hotListDouyin"> 抖音热榜</label>
+      <label class="check"><input type="checkbox" id="hotListWeibo"> 微博热搜+文娱</label>
+      <label class="check"><input type="checkbox" id="hotListDouyin"> 抖音热榜+上升</label>
+      <label class="check"><input type="checkbox" id="hotListBili"> B 站热门+热搜</label>
       <label class="check"><input type="checkbox" id="hotListX"> X 趋势</label>
       <label class="field inline">X 趋势地区<select id="hotXRegion"><option value="">全球</option><option value="taiwan">台湾</option><option value="hong-kong">香港</option><option value="japan">日本</option><option value="singapore">新加坡</option><option value="united-states">美国</option></select></label>
     </div>
-    <label class="field">HTTP 代理（可选，用于访问 X 趋势等境外源，例如 http://127.0.0.1:7890）<input id="hotProxy" autocomplete="off" placeholder="留空表示直连"></label>
-    <label class="field">分类关键词（每行一个分类，格式：分类名：词1,词2）<textarea id="hotKeywords" rows="4" spellcheck="false"></textarea></label>
-    <label class="check"><input type="checkbox" id="hotKeepUnmatched"> 热榜中未命中关键词的条目也保留（归入「其他」）</label>
+    <label class="field">HTTP 代理（可选，用于访问 X 趋势等境外源，例如 http://127.0.0.1:7890）<input id="hotProxy" autocomplete="off" placeholder="留空时可自动借用已配置窗口的 SOCKS5 代理"></label>
+    <label class="check"><input type="checkbox" id="hotUseWindowProxy"> 未填 HTTP 代理时，自动借用窗口的 SOCKS5 代理采集 X</label>
+    <label class="field">分类关键词（每行一个分类，格式：分类名：词1,词2；靠前的分类优先匹配）<textarea id="hotKeywords" rows="5" spellcheck="false"></textarea></label>
+    <label class="field">排除关键词（噪音过滤，用逗号分隔，命中则不入池）<input id="hotExcludeKeywords" autocomplete="off" placeholder="招聘,股市,A股,基金,天气预报,气象"></label>
+    <label class="check"><input type="checkbox" id="hotKeepUnmatched"> 热榜中未命中关键词的条目也保留（归入「其他」，方便浏览全网热榜）</label>
     <div class="card-actions"><button type="button" class="primary" id="hotSettingsSave">保存采集设置</button></div>
     <p id="hotSettingsStatus" class="card-status" role="status"></p>
   </section>
@@ -166,15 +169,30 @@
 </form>
 </dialog><dialog id="hotRulesDialog">
 <div class="dialog-head"><h2>热点采集规则</h2><button type="button" id="hotRulesClose" aria-label="关闭">×</button></div>
-<p>关键词规则搜索对应平台的热门内容；对标博主规则抓取博主最新作品。X、抖音规则需要先在「策略与设置」指定采集窗口；微博优先走免登录接口。</p>
+<p>支持关键词、对标博主与 X 列表监控。B 站与微博优先免登录；X 规则在未配采集窗口时自动走免登录推文发现，绑定已登录采集窗口后启用完整视频过滤、高级搜索与 X 列表直采。</p>
+<div class="preset-packs" id="hotPresetPacks">
+<span>一键导入赛道规则包：</span>
+<button type="button" class="primary" data-preset-pack="all">导入全部 5 赛道</button>
+<button type="button" data-preset-pack="manju">漫剧</button>
+<button type="button" data-preset-pack="overseas_manju">海外版漫剧</button>
+<button type="button" data-preset-pack="uncensored_manju">无雾未删减漫剧</button>
+<button type="button" data-preset-pack="chigua">吃瓜</button>
+<button type="button" data-preset-pack="zhuasan">抓三</button>
+</div>
 <form id="hotRuleForm" class="rule-form">
-<label>平台<select id="rulePlatform"><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="weibo">微博</option></select></label>
-<label>类型<select id="ruleMode"><option value="keyword">关键词</option><option value="account">对标博主</option></select></label>
-<label class="rule-target">关键词 / 博主<input id="ruleTarget" maxlength="200" required placeholder="关键词，或 @用户名 / 主页链接"></label>
+<label>平台<select id="rulePlatform"><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="weibo">微博</option><option value="bilibili">B 站</option></select></label>
+<label>类型<select id="ruleMode"><option value="keyword">关键词</option><option value="account">对标博主</option><option value="list" id="ruleModeList">X 列表</option></select></label>
+<label class="rule-target">关键词 / 博主 / 列表<input id="ruleTarget" maxlength="200" required placeholder="关键词，或 @用户名 / 主页链接 / X 列表链接"></label>
 <label>分类<input id="ruleCategory" list="ruleCategories" maxlength="20" required placeholder="漫剧"><datalist id="ruleCategories"></datalist></label>
 <label>最低点赞<input id="ruleMinLikes" type="number" min="0" step="1" value="0"></label>
 <button type="submit" class="primary">添加规则</button>
+<div class="rule-options">
+<label class="inline-check"><input type="checkbox" id="ruleVideoOnly" checked> 只要视频</label>
+<label class="inline-field">排序<select id="ruleSort"><option value="top">综合热门</option><option value="latest">最新发布</option></select></label>
+<label class="inline-field">时间<select id="ruleDays"><option value="0">不限</option><option value="1">近 24 小时</option><option value="3">近 3 天</option><option value="7">近 7 天</option></select></label>
+<label class="inline-field" id="ruleLangField">语言<select id="ruleLang"><option value="zh">仅中文</option><option value="">全部</option><option value="en">English</option><option value="ja">日本語</option></select></label>
+</div>
 </form>
 <p id="ruleStatus" role="status"></p>
-<div class="table-wrap"><table class="rule-table"><thead><tr><th>平台</th><th>类型</th><th>目标</th><th>分类</th><th>最低点赞</th><th>启用</th><th>最近结果</th><th></th></tr></thead><tbody id="hotRuleRows"></tbody></table></div>
+<div class="table-wrap"><table class="rule-table"><thead><tr><th>平台</th><th>类型</th><th>目标</th><th>分类</th><th>条件</th><th>启用</th><th>最近结果</th><th></th></tr></thead><tbody id="hotRuleRows"></tbody></table></div>
 </dialog><div id="toast" role="status" aria-live="polite"></div></body></html>

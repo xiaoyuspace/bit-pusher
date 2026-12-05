@@ -1,21 +1,21 @@
-"""采集窗口深度采集：在指定的浏览器窗口中执行关键词搜索与对标博主抓取。
+"""采集窗口深度采集：在指定的浏览器窗口中执行关键词搜索、对标博主、X 列表与 X 趋势直采。
 
-- X：拦截 SearchTimeline / UserTweets 等 GraphQL 响应（需要采集窗口已登录 X）。
-- 抖音：拦截网页版搜索与博主作品接口；出现人机验证时暂停并保留窗口，由用户手动完成，绝不自动破解。
+- X：兼容 GET/POST GraphQL 拦截 + 页面 DOM 兜底，支持 filter:videos / min_faves / since / lang、X 列表与 Explore 趋势直采。
+- 抖音：支持按点赞/最新与时间范围筛选 + DOM 兜底；出现人机验证时暂停并保留窗口，由用户手动完成，绝不自动破解。
 - 微博：在 m.weibo.cn 页面上下文中调用公开接口（作为免登录直连失败后的兜底）。
 """
+from datetime import datetime, timedelta
 import json
 import random
 import re
 import urllib.parse
-from datetime import datetime
 
 import humanize
 from hotspot.sources import make_item, parse_weibo, to_int, weibo_api_url
 
 
 class CollectBlocked(Exception):
-    """需要人工处理（如未登录），本条规则跳过。"""
+    """需要人工处理（如未登录），本条规则跳过或触发免登录兜底。"""
 
 
 class CaptchaRequired(CollectBlocked):
@@ -29,11 +29,39 @@ def x_handle(target):
     return match.group(1)
 
 
+def x_list_id(target):
+    match = re.search(r'(?:(?:x|twitter)\.com/i/lists/|^)(\d{6,25})(?:$|[/?#])', target.strip())
+    if not match:
+        raise ValueError('X 列表请填写列表链接（https://x.com/i/lists/123456）或纯数字列表 ID。')
+    return match.group(1)
+
+
 def douyin_sec_uid(target):
     match = re.search(r'(MS4wLj[A-Za-z0-9_\-]{10,200})', target.strip())
     if not match:
         raise ValueError('抖音博主请填写主页链接或 sec_uid（以 MS4wLj 开头）。')
     return match.group(1)
+
+
+def build_x_search_query(rule, today=None):
+    """按规则选项拼装 X 高级检索语句（视频、最低赞、时间范围、语言）。"""
+    target = str(rule.get('target') or '').strip()
+    lower = target.lower()
+    parts = [target]
+    options = rule.get('options') or {}
+    min_likes = int(rule.get('min_likes') or 0)
+    if min_likes > 0 and 'min_faves:' not in lower:
+        parts.append(f'min_faves:{min_likes}')
+    if options.get('video_only') and 'filter:videos' not in lower and 'filter:native_video' not in lower:
+        parts.append('filter:videos')
+    lang = str(options.get('lang') or '').strip().lower()
+    if lang in ('zh', 'en', 'ja') and 'lang:' not in lower:
+        parts.append(f'lang:{lang}')
+    days = int(options.get('days') or 0)
+    if days in (1, 3, 7) and 'since:' not in lower:
+        base = today or datetime.now()
+        parts.append('since:' + (base - timedelta(days=days)).strftime('%Y-%m-%d'))
+    return ' '.join(p for p in parts if p)
 
 
 def _walk(obj, predicate):
@@ -56,20 +84,23 @@ def _find_key(obj, key):
     return ''
 
 
-def _scroll_collect(page, pace, checkpoint, rounds=3, on_round=None):
+def _scroll_collect(page, pace, checkpoint, rounds=4, on_round=None):
     humanize.human_sleep(random.uniform(2.5, 4.5), checkpoint)
     for _ in range(rounds):
         if on_round:
             on_round()
         humanize.human_scroll(page, pace, checkpoint, rounds=1)
-        page.wait_for_timeout(1200)
+        page.wait_for_timeout(1300)
     if on_round:
         on_round()
 
 
 # ---------- X ----------
 
-X_TIMELINE = re.compile(r'/graphql/[^/]+/(SearchTimeline|UserTweets|UserTweetsAndReplies|UserMedia)\b')
+X_TIMELINE = re.compile(
+    r'/graphql/[^/]+/(SearchTimeline|UserTweets|UserTweetsAndReplies|UserMedia|'
+    r'ListLatestTweetsTimeline|GenericTimelineById|ExplorePage|ExploreSidebar)\b'
+)
 
 
 def parse_x_payloads(payloads, rule, handle=None):
@@ -96,12 +127,56 @@ def parse_x_payloads(payloads, rule, handle=None):
                 pass
             items.append(make_item(
                 platform='x', source=rule['mode'], external_id=tweet_id, author='@' + screen if screen else '',
-                title=text.split('\n', 1)[0][:120], content=text,
+                title=text.split('\n', 1)[0][:120] or '（无正文）', content=text,
                 url=f'https://x.com/{screen or "i"}/status/{tweet_id}',
                 likes=to_int(legacy.get('favorite_count')), comments=to_int(legacy.get('reply_count')),
                 shares=to_int(legacy.get('retweet_count')), views=to_int((tweet.get('views') or {}).get('count')),
                 has_video=any(m.get('type') in ('video', 'animated_gif') for m in media), published_at=published,
             ))
+    return items
+
+
+def extract_x_dom(page, rule, handle=None):
+    """GraphQL 拦截为空时的 DOM 兜底提取，避免 X 接口微调导致静默返回 0 条。"""
+    try:
+        raw = page.evaluate('''() => {
+            const rows = [];
+            for (const art of document.querySelectorAll('article[data-testid="tweet"]')) {
+                const link = art.querySelector('a[href*="/status/"]');
+                if (!link) continue;
+                const href = link.getAttribute('href') || '';
+                const text = (art.querySelector('[data-testid="tweetText"]')?.innerText || '').trim();
+                const dt = art.querySelector('time')?.getAttribute('datetime') || '';
+                const metric = (id) => {
+                    const el = art.querySelector('[data-testid="' + id + '"]');
+                    return (el?.innerText || el?.getAttribute('aria-label') || '').trim();
+                };
+                const hasVideo = Boolean(art.querySelector('video, [data-testid="videoPlayer"], [data-testid="playButton"]'));
+                rows.push({href, text, dt, likes: metric('like'), replies: metric('reply'),
+                           retweets: metric('retweet'), hasVideo});
+            }
+            return rows;
+        }''')
+    except Exception:
+        return []
+    items, seen = [], set()
+    for row in raw or []:
+        match = re.search(r'/([A-Za-z0-9_]{1,15})/status/(\d{10,22})', row.get('href') or '')
+        if not match:
+            continue
+        screen, tid = match.group(1), match.group(2)
+        if tid in seen or (handle and screen.lower() != handle.lower()):
+            continue
+        seen.add(tid)
+        text = str(row.get('text') or '').strip()
+        items.append(make_item(
+            platform='x', source=rule['mode'], external_id=tid, author='@' + screen,
+            title=text.split('\n', 1)[0][:120] or '（无正文）', content=text,
+            url=f'https://x.com/{screen}/status/{tid}',
+            likes=to_int(row.get('likes')), comments=to_int(row.get('replies')),
+            shares=to_int(row.get('retweets')), views=0,
+            has_video=bool(row.get('hasVideo')), published_at=str(row.get('dt') or '')[:16].replace('T', ' '),
+        ))
     return items
 
 
@@ -118,15 +193,19 @@ def collect_x(page, rule, checkpoint, pace):
 
     def on_response(response):
         try:
-            if X_TIMELINE.search(response.url) and response.request.method == 'GET':
+            if X_TIMELINE.search(response.url) and response.request.method in ('GET', 'POST'):
                 payloads.append(response.json())
         except Exception:
             pass
 
     handle = None
+    options = rule.get('options') or {}
     if rule['mode'] == 'keyword':
-        query = rule['target'] + (f" min_faves:{rule['min_likes']}" if rule['min_likes'] else '')
-        url = 'https://x.com/search?' + urllib.parse.urlencode({'q': query, 'src': 'typed_query', 'f': 'top'})
+        query = build_x_search_query(rule)
+        tab = 'live' if options.get('sort') == 'latest' else 'top'
+        url = 'https://x.com/search?' + urllib.parse.urlencode({'q': query, 'src': 'typed_query', 'f': tab})
+    elif rule['mode'] == 'list':
+        url = 'https://x.com/i/lists/' + x_list_id(rule['target'])
     else:
         handle = x_handle(rule['target'])
         url = f'https://x.com/{handle}'
@@ -134,10 +213,51 @@ def collect_x(page, rule, checkpoint, pace):
     try:
         page.goto(url, wait_until='domcontentloaded', timeout=45000)
         _check_x_page(page)
-        _scroll_collect(page, pace, checkpoint, rounds=3, on_round=lambda: _check_x_page(page))
+        _scroll_collect(page, pace, checkpoint, rounds=4, on_round=lambda: _check_x_page(page))
+        items = parse_x_payloads(payloads, rule, handle)
+        if not items:
+            items = extract_x_dom(page, rule, handle)
     finally:
         page.remove_listener('response', on_response)
-    return parse_x_payloads(payloads, rule, handle)
+    return items
+
+
+def collect_x_trends(page, checkpoint, pace):
+    """在已登录采集窗口中直采 X Explore 趋势页，彻底绕开第三方趋势站 Cloudflare 限制。"""
+    page.goto('https://x.com/explore/tabs/trending', wait_until='domcontentloaded', timeout=45000)
+    _check_x_page(page)
+    _scroll_collect(page, pace, checkpoint, rounds=2, on_round=lambda: _check_x_page(page))
+    raw = page.evaluate('''() => {
+        const out = [];
+        for (const node of document.querySelectorAll('[data-testid="trend"]')) {
+            const lines = (node.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean);
+            if (!lines.length) continue;
+            out.push(lines);
+        }
+        return out;
+    }''')
+    items, seen = [], set()
+    for index, lines in enumerate(raw or [], 1):
+        # 典型行结构：["1 · Trending", "话题名", "12.3K posts"] 或 ["话题名", "12K posts"]
+        title = ''
+        heat = 0
+        for line in lines:
+            if re.search(r'\b(posts|tweets|条帖子|帖)\b', line, re.I):
+                heat = to_int(line)
+            elif not re.match(r'^\d+\s*[·.]', line) and not re.search(r'Trending|趋势', line, re.I) and not title:
+                title = line
+        if not title and lines:
+            title = lines[min(1, len(lines) - 1)]
+        if not title or title in seen:
+            continue
+        seen.add(title)
+        items.append(make_item(
+            platform='x', source='hotlist', external_id='trend:explore:' + title,
+            author='X 趋势（窗口）', title=title,
+            url='https://x.com/search?' + urllib.parse.urlencode({'q': title, 'src': 'trend_click'}),
+            heat=heat, hot_rank=index,
+        ))
+    return items
 
 
 # ---------- 抖音 ----------
@@ -180,6 +300,37 @@ def parse_douyin_payloads(payloads, rule):
     return items
 
 
+def extract_douyin_dom(page, rule):
+    try:
+        raw = page.evaluate('''() => {
+            const out = [];
+            for (const a of document.querySelectorAll('a[href*="/video/"]')) {
+                const href = a.getAttribute('href') || '';
+                const text = (a.innerText || a.getAttribute('title') || '').trim();
+                if (href) out.push({href, text});
+            }
+            return out;
+        }''')
+    except Exception:
+        return []
+    items, seen = [], set()
+    for row in raw or []:
+        match = re.search(r'/video/(\d{10,22})', row.get('href') or '')
+        if not match or match.group(1) in seen:
+            continue
+        vid = match.group(1)
+        seen.add(vid)
+        text = str(row.get('text') or '').strip()
+        if not text:
+            continue
+        items.append(make_item(
+            platform='douyin', source=rule['mode'], external_id=vid, author='',
+            title=text.split('\n', 1)[0][:120], content=text,
+            url=f'https://www.douyin.com/video/{vid}', has_video=True,
+        ))
+    return items
+
+
 def collect_douyin(page, rule, checkpoint, pace):
     payloads = []
 
@@ -201,17 +352,31 @@ def collect_douyin(page, rule, checkpoint, pace):
         if douyin_captcha(page):
             raise CaptchaRequired('抖音弹出了人机验证。请在采集窗口中手动完成验证，然后重新点击「一键采集」。')
 
+    options = rule.get('options') or {}
     if rule['mode'] == 'keyword':
-        url = 'https://www.douyin.com/search/' + urllib.parse.quote(rule['target']) + '?type=video'
+        params = {'type': 'video'}
+        if options.get('sort') == 'latest':
+            params['sort_type'] = '2'
+        elif options.get('sort') == 'top':
+            params['sort_type'] = '1'
+        days = int(options.get('days') or 0)
+        if days == 1:
+            params['publish_time'] = '1'
+        elif days in (3, 7):
+            params['publish_time'] = '7'
+        url = 'https://www.douyin.com/search/' + urllib.parse.quote(rule['target']) + '?' + urllib.parse.urlencode(params)
     else:
         url = 'https://www.douyin.com/user/' + douyin_sec_uid(rule['target'])
     page.on('response', on_response)
     try:
         page.goto(url, wait_until='domcontentloaded', timeout=45000)
-        _scroll_collect(page, pace, checkpoint, rounds=3, on_round=guard)
+        _scroll_collect(page, pace, checkpoint, rounds=4, on_round=guard)
+        items = parse_douyin_payloads(payloads, rule)
+        if not items:
+            items = extract_douyin_dom(page, rule)
     finally:
         page.remove_listener('response', on_response)
-    return parse_douyin_payloads(payloads, rule)
+    return items
 
 
 # ---------- 微博（页面上下文兜底） ----------
@@ -233,8 +398,8 @@ def collect_weibo(page, rule, checkpoint, pace):
 COLLECTORS = {'x': collect_x, 'douyin': collect_douyin, 'weibo': collect_weibo}
 
 
-def run_browser_rules(pid, rules, checkpoint, report):
-    """在采集窗口中依次执行规则；report(rule, items, error)。返回 True 表示因人机验证暂停。"""
+def run_browser_rules(pid, rules, checkpoint, report, collect_x_trending=False, on_x_trends=None):
+    """在采集窗口中依次执行规则与可选 X 趋势直采；report(rule, items, error)。返回 True 表示因人机验证暂停。"""
     import drivers
     from playwright.sync_api import sync_playwright
 
@@ -247,10 +412,18 @@ def run_browser_rules(pid, rules, checkpoint, report):
         page = drivers.new_page(browser, pid)
         page.set_default_timeout(20000)
         try:
+            if collect_x_trending and on_x_trends:
+                checkpoint()
+                try:
+                    on_x_trends(collect_x_trends(page, checkpoint, pace), None)
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    on_x_trends([], str(exc)[:150] or type(exc).__name__)
             for index, rule in enumerate(rules):
                 checkpoint()
-                if index:
-                    humanize.human_sleep(random.uniform(4.0, 9.0), checkpoint)
+                if index or collect_x_trending:
+                    humanize.human_sleep(random.uniform(3.5, 7.5), checkpoint)
                 try:
                     report(rule, COLLECTORS[rule['platform']](page, rule, checkpoint, pace), None)
                 except CaptchaRequired as exc:

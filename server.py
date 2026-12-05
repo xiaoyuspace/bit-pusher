@@ -98,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/presets':
             return self.send({'presets':store.list_presets()})
         if path == '/api/hotspots':
-            return self.send({'items':hotspot.list_items(),'rules':hotspot.list_rules(),'job':hotspot.job})
+            return self.send({'items':hotspot.list_items(),'rules':hotspot.list_rules(),'preset_packs':hotspot.list_preset_packs(),'job':hotspot.job})
         if path == '/api/profiles':
             try:
                 windows = wm.listing()
@@ -149,6 +149,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/hotspots/rules/save':
                 rule_id = hotspot.save_rule(body)
                 return self.send({'id': rule_id, 'rules': hotspot.list_rules()})
+            if self.path == '/api/hotspots/rules/presets':
+                return self.send(hotspot.import_preset_rules(body.get('pack') or 'all'))
             if self.path == '/api/hotspots/rules/delete':
                 hotspot.delete_rule(body.get('id'))
                 return self.send({'ok': True, 'rules': hotspot.list_rules()})

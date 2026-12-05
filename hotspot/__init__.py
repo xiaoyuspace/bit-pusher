@@ -1,4 +1,5 @@
-"""热点雷达：免登录热榜 + 采集窗口深度采集（关键词 / 对标博主），支持手动与定时采集。"""
+"""热点雷达：免登录多源热榜 + 免登录 X 推文发现 + 采集窗口深度采集（关键词 / 对标博主 / X 列表），支持手动与定时采集。"""
+import json
 import re
 import threading
 import time
@@ -8,9 +9,78 @@ import store
 from hotspot import sources
 
 STATUSES = ('new', 'collecting', 'ready', 'published', 'ignored')
-PLATFORMS = {'x': 'X', 'douyin': '抖音', 'weibo': '微博'}
-MODES = {'keyword': '关键词', 'account': '对标博主'}
+PLATFORMS = {'x': 'X', 'douyin': '抖音', 'weibo': '微博', 'bilibili': 'B站'}
+MODES = {'keyword': '关键词', 'account': '对标博主', 'list': 'X 列表'}
 RETENTION_DAYS = 14
+
+PRESET_RULE_PACKS = {
+    'manju': {
+        'id': 'manju',
+        'name': '漫剧',
+        'rules': [
+            {'platform': 'x', 'mode': 'keyword', 'target': '漫剧', 'category': '漫剧', 'min_likes': 50,
+             'options': {'video_only': True, 'sort': 'top', 'days': 7, 'lang': 'zh'}},
+            {'platform': 'douyin', 'mode': 'keyword', 'target': '漫剧 合集', 'category': '漫剧', 'min_likes': 100,
+             'options': {'video_only': True, 'sort': 'top', 'days': 7}},
+            {'platform': 'bilibili', 'mode': 'keyword', 'target': '漫剧 全集', 'category': '漫剧', 'min_likes': 0,
+             'options': {'video_only': True, 'sort': 'latest'}},
+            {'platform': 'weibo', 'mode': 'keyword', 'target': '漫剧', 'category': '漫剧', 'min_likes': 20,
+             'options': {'video_only': False, 'sort': 'top'}},
+        ],
+    },
+    'overseas_manju': {
+        'id': 'overseas_manju',
+        'name': '海外版漫剧',
+        'rules': [
+            {'platform': 'x', 'mode': 'keyword', 'target': '海外版漫剧', 'category': '海外版漫剧', 'min_likes': 20,
+             'options': {'video_only': True, 'sort': 'top', 'days': 7, 'lang': 'zh'}},
+            {'platform': 'x', 'mode': 'keyword', 'target': '漫剧 海外版', 'category': '海外版漫剧', 'min_likes': 20,
+             'options': {'video_only': True, 'sort': 'latest', 'days': 7, 'lang': 'zh'}},
+            {'platform': 'douyin', 'mode': 'keyword', 'target': '海外版漫剧', 'category': '海外版漫剧', 'min_likes': 50,
+             'options': {'video_only': True, 'sort': 'top', 'days': 7}},
+            {'platform': 'bilibili', 'mode': 'keyword', 'target': '海外版漫剧', 'category': '海外版漫剧', 'min_likes': 0,
+             'options': {'video_only': True, 'sort': 'latest'}},
+        ],
+    },
+    'uncensored_manju': {
+        'id': 'uncensored_manju',
+        'name': '无雾未删减漫剧',
+        'rules': [
+            {'platform': 'x', 'mode': 'keyword', 'target': '无雾 漫剧', 'category': '无雾未删减漫剧', 'min_likes': 20,
+             'options': {'video_only': True, 'sort': 'top', 'days': 7, 'lang': 'zh'}},
+            {'platform': 'x', 'mode': 'keyword', 'target': '未删减 漫剧', 'category': '无雾未删减漫剧', 'min_likes': 20,
+             'options': {'video_only': True, 'sort': 'latest', 'days': 7, 'lang': 'zh'}},
+            {'platform': 'douyin', 'mode': 'keyword', 'target': '无雾漫剧', 'category': '无雾未删减漫剧', 'min_likes': 50,
+             'options': {'video_only': True, 'sort': 'top', 'days': 7}},
+            {'platform': 'weibo', 'mode': 'keyword', 'target': '未删减 漫剧', 'category': '无雾未删减漫剧', 'min_likes': 10,
+             'options': {'video_only': False, 'sort': 'top'}},
+        ],
+    },
+    'chigua': {
+        'id': 'chigua',
+        'name': '吃瓜',
+        'rules': [
+            {'platform': 'x', 'mode': 'keyword', 'target': '吃瓜 爆料', 'category': '吃瓜', 'min_likes': 50,
+             'options': {'video_only': False, 'sort': 'top', 'days': 3, 'lang': 'zh'}},
+            {'platform': 'douyin', 'mode': 'keyword', 'target': '吃瓜 现场', 'category': '吃瓜', 'min_likes': 200,
+             'options': {'video_only': True, 'sort': 'top', 'days': 3}},
+            {'platform': 'weibo', 'mode': 'keyword', 'target': '吃瓜 实锤', 'category': '吃瓜', 'min_likes': 100,
+             'options': {'video_only': False, 'sort': 'top'}},
+        ],
+    },
+    'zhuasan': {
+        'id': 'zhuasan',
+        'name': '抓三',
+        'rules': [
+            {'platform': 'x', 'mode': 'keyword', 'target': '抓三 现场', 'category': '抓三', 'min_likes': 20,
+             'options': {'video_only': True, 'sort': 'top', 'days': 7, 'lang': 'zh'}},
+            {'platform': 'douyin', 'mode': 'keyword', 'target': '抓小三 现场', 'category': '抓三', 'min_likes': 100,
+             'options': {'video_only': True, 'sort': 'top', 'days': 7}},
+            {'platform': 'weibo', 'mode': 'keyword', 'target': '抓小三', 'category': '抓三', 'min_likes': 50,
+             'options': {'video_only': False, 'sort': 'top'}},
+        ],
+    },
+}
 
 job = {'running': False, 'trigger': '', 'started': None, 'finished': None, 'message': '尚未采集。',
        'results': [], 'paused': False, 'new': 0, 'next_auto': None}
@@ -19,9 +89,18 @@ _run_lock = threading.Lock()
 _stop = threading.Event()
 
 
-# ---------- 热点条目 ----------
+# ---------- 热点条目与分类 ----------
 
-def classify(text, keywords):
+def is_excluded(text, exclude_words):
+    if not exclude_words:
+        return False
+    lowered = (text or '').lower()
+    return any(word and word.lower() in lowered for word in exclude_words)
+
+
+def classify(text, keywords, exclude=None):
+    if exclude and is_excluded(text, exclude):
+        return None, ''
     lowered = (text or '').lower()
     for category, words in keywords.items():
         for word in words:
@@ -58,12 +137,51 @@ def save_items(items):
     return new
 
 
+def _topic_ngrams(title):
+    cleaned = re.sub(r'[^0-9a-zA-Z\u4e00-\u9fff]+', '', str(title or '').lower())
+    if len(cleaned) < 4:
+        return {cleaned} if len(cleaned) >= 3 else set()
+    grams = {cleaned}
+    limit = min(len(cleaned) - 3, 24)
+    for i in range(limit):
+        grams.add(cleaned[i:i + 4])
+    return grams
+
+
+def _attach_resonance(items):
+    """识别跨平台共振热点（同一话题出现在 2 个及以上平台）。"""
+    index = {}
+    item_grams = []
+    for item in items:
+        grams = _topic_ngrams(item.get('title'))
+        item_grams.append(grams)
+        plat = item.get('platform') or ''
+        for gram in grams:
+            bucket = index.setdefault(gram, set())
+            bucket.add(plat)
+    # 排除出现过于频繁的通用词片段
+    gram_freq = {}
+    for grams in item_grams:
+        for gram in grams:
+            gram_freq[gram] = gram_freq.get(gram, 0) + 1
+    for item, grams in zip(items, item_grams):
+        plat = item.get('platform') or ''
+        others = set()
+        for gram in grams:
+            if gram_freq.get(gram, 0) <= 25:
+                plats = index.get(gram)
+                if plats and len(plats) > 1:
+                    others.update(p for p in plats if p != plat)
+        item['cross_platforms'] = sorted(others)
+
+
 def list_items(limit=1500):
     with store.connect() as db:
         rows = db.execute('SELECT * FROM hotspots ORDER BY last_seen DESC, id DESC LIMIT ?', (limit,)).fetchall()
     items = [dict(row) for row in rows]
     for item in items:
         item['has_video'] = bool(item['has_video'])
+    _attach_resonance(items)
     return items
 
 
@@ -112,7 +230,27 @@ def prune():
         db.execute("DELETE FROM hotspots WHERE status IN ('new','ignored') AND last_seen < ?", (cutoff,))
 
 
-# ---------- 采集规则 ----------
+# ---------- 采集规则与预设包 ----------
+
+def validate_rule_options(raw):
+    if raw is None:
+        return {'video_only': False, 'sort': 'top', 'days': 0, 'lang': ''}
+    if not isinstance(raw, dict):
+        raise ValueError('规则筛选选项格式无效。')
+    video_only = raw.get('video_only', False)
+    if type(video_only) is not bool:
+        raise ValueError('「只要视频」开关格式无效。')
+    sort = str(raw.get('sort') or 'top')
+    if sort not in ('top', 'latest'):
+        raise ValueError('排序方式无效。')
+    days = raw.get('days', 0)
+    if type(days) is not int or days not in (0, 1, 3, 7):
+        raise ValueError('时间范围仅支持不限、1 天、3 天或 7 天。')
+    lang = str(raw.get('lang') or '').strip().lower()
+    if lang not in ('', 'zh', 'en', 'ja'):
+        raise ValueError('语言筛选取值无效。')
+    return {'video_only': video_only, 'sort': sort, 'days': days, 'lang': lang}
+
 
 def validate_rule(data):
     if not isinstance(data, dict):
@@ -120,12 +258,18 @@ def validate_rule(data):
     platform, mode = data.get('platform'), data.get('mode')
     if platform not in PLATFORMS or mode not in MODES:
         raise ValueError('请选择有效的平台和规则类型。')
+    if mode == 'list' and platform != 'x':
+        raise ValueError('只有 X 平台支持列表（List）采集规则。')
     target = str(data.get('target') or '').strip()
     if not 1 <= len(target) <= 200:
-        raise ValueError('请填写关键词或博主（最多 200 字）。')
+        raise ValueError('请填写关键词、博主或 X 列表（最多 200 字）。')
     if mode == 'account':
         from hotspot.browser_collect import douyin_sec_uid, x_handle
-        {'x': x_handle, 'douyin': douyin_sec_uid, 'weibo': sources.weibo_uid}[platform](target)
+        {'x': x_handle, 'douyin': douyin_sec_uid, 'weibo': sources.weibo_uid,
+         'bilibili': sources.bilibili_mid}[platform](target)
+    elif mode == 'list':
+        from hotspot.browser_collect import x_list_id
+        x_list_id(target)
     category = str(data.get('category') or '').strip()
     if not 1 <= len(category) <= 20:
         raise ValueError('请填写分类（1–20 字）。')
@@ -135,7 +279,9 @@ def validate_rule(data):
     enabled = data.get('enabled', True)
     if type(enabled) is not bool:
         raise ValueError('启用开关格式无效。')
-    return dict(platform=platform, mode=mode, target=target, category=category, min_likes=min_likes, enabled=enabled)
+    options = validate_rule_options(data.get('options'))
+    return dict(platform=platform, mode=mode, target=target, category=category,
+                min_likes=min_likes, enabled=enabled, options=options)
 
 
 def list_rules():
@@ -144,21 +290,51 @@ def list_rules():
     rules = [dict(row) for row in rows]
     for rule in rules:
         rule['enabled'] = bool(rule['enabled'])
+        try:
+            rule['options'] = validate_rule_options(json.loads(rule.get('options') or '{}'))
+        except Exception:
+            rule['options'] = validate_rule_options(None)
     return rules
+
+
+def list_preset_packs():
+    return [{'id': p['id'], 'name': p['name'], 'count': len(p['rules'])} for p in PRESET_RULE_PACKS.values()]
+
+
+def import_preset_rules(pack_id='all'):
+    if pack_id == 'all':
+        packs = list(PRESET_RULE_PACKS.values())
+    elif pack_id in PRESET_RULE_PACKS:
+        packs = [PRESET_RULE_PACKS[pack_id]]
+    else:
+        raise ValueError('未知的预设规则包。')
+    added, skipped = 0, 0
+    for pack in packs:
+        for item in pack['rules']:
+            try:
+                save_rule({**item, 'enabled': True})
+                added += 1
+            except ValueError as exc:
+                if '相同' in str(exc):
+                    skipped += 1
+                else:
+                    raise
+    return {'added': added, 'skipped': skipped, 'rules': list_rules()}
 
 
 def save_rule(data):
     rule = validate_rule(data)
     rule_id = data.get('id')
+    opts_json = json.dumps(rule['options'], ensure_ascii=False)
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         if rule_id:
             if not isinstance(rule_id, str) or not re.fullmatch(r'[0-9a-f]{32}', rule_id):
                 raise ValueError('规则编号无效。')
             try:
-                changed = db.execute('''UPDATE hotspot_rules SET platform=?,mode=?,target=?,category=?,min_likes=?,enabled=?
+                changed = db.execute('''UPDATE hotspot_rules SET platform=?,mode=?,target=?,category=?,min_likes=?,enabled=?,options=?
                                         WHERE id=?''', (rule['platform'], rule['mode'], rule['target'], rule['category'],
-                                                         rule['min_likes'], int(rule['enabled']), rule_id)).rowcount
+                                                         rule['min_likes'], int(rule['enabled']), opts_json, rule_id)).rowcount
             except Exception:
                 raise ValueError('已存在相同平台、类型和目标的规则。') from None
             if not changed:
@@ -168,10 +344,10 @@ def save_rule(data):
                 raise ValueError('最多保存 100 条采集规则。')
             rule_id = uuid.uuid4().hex
             try:
-                db.execute('''INSERT INTO hotspot_rules(id,platform,mode,target,category,min_likes,enabled,created)
-                              VALUES(?,?,?,?,?,?,?,?)''', (rule_id, rule['platform'], rule['mode'], rule['target'],
-                                                          rule['category'], rule['min_likes'], int(rule['enabled']),
-                                                          time.time()))
+                db.execute('''INSERT INTO hotspot_rules(id,platform,mode,target,category,min_likes,enabled,options,created)
+                              VALUES(?,?,?,?,?,?,?,?,?)''', (rule_id, rule['platform'], rule['mode'], rule['target'],
+                                                              rule['category'], rule['min_likes'], int(rule['enabled']),
+                                                              opts_json, time.time()))
             except Exception:
                 raise ValueError('已存在相同平台、类型和目标的规则。') from None
     return rule_id
@@ -233,6 +409,13 @@ def stop():
     _stop.set()
 
 
+def _call_hotlist(fetch, proxy, region, socks_upstream):
+    try:
+        return fetch(proxy, region, socks_upstream)
+    except TypeError:
+        return fetch(proxy, region)
+
+
 def _run(scope):
     results = []
 
@@ -245,87 +428,161 @@ def _run(scope):
     try:
         settings = store.get_settings()
         proxy = settings['hotspot_http_proxy']
+        pid = settings['hotspot_profile']
+        socks_upstream = None
+        if not proxy and settings.get('hotspot_use_window_proxy', True):
+            try:
+                socks_upstream = sources.resolve_socks_upstream(pid)
+            except Exception:
+                socks_upstream = None
         keywords = settings['hotspot_keywords']
+        exclude = settings.get('hotspot_exclude_keywords') or []
         keep = settings['hotspot_keep_unmatched']
+        need_browser_x_trends = False
+
+        def ingest_hotlist(label, items):
+            nonlocal total_new
+            kept, excluded_count = [], 0
+            for item in items:
+                text = item['title'] + ' ' + item['content']
+                if is_excluded(text, exclude):
+                    excluded_count += 1
+                    continue
+                category, word = classify(text, keywords)
+                if not category:
+                    if not keep:
+                        continue
+                    category, word = '其他', ''
+                item['category'], item['matched'] = category, word
+                kept.append(item)
+            new = save_items(kept)
+            total_new += new
+            extra = f'，排除噪音 {excluded_count} 条' if excluded_count else ''
+            log(f'{label}：抓取 {len(items)} 条，入池 {len(kept)} 条{extra}，新增 {new} 条。')
+
         if scope['hotlist']:
             for platform, enabled in settings['hotspot_hotlists'].items():
-                if not enabled:
+                if not enabled or platform not in sources.HOTLISTS:
                     continue
                 _check_stop()
                 label, fetch = sources.HOTLISTS[platform]
                 try:
-                    items = fetch(proxy, settings['hotspot_x_region'])
-                    kept = []
-                    for item in items:
-                        category, word = classify(item['title'] + ' ' + item['content'], keywords)
-                        if not category:
-                            if not keep:
-                                continue
-                            category, word = '其他', ''
-                        item['category'], item['matched'] = category, word
-                        kept.append(item)
-                    new = save_items(kept)
-                    total_new += new
-                    log(f'{label}：抓取 {len(items)} 条，命中分类 {len(kept)} 条，新增 {new} 条。')
+                    items = _call_hotlist(fetch, proxy, settings['hotspot_x_region'], socks_upstream)
+                    ingest_hotlist(label, items)
                 except InterruptedError:
                     raise
                 except Exception as exc:
-                    log(f'{label}采集失败：{sources.short_error(exc)}')
+                    if platform == 'x' and pid:
+                        need_browser_x_trends = True
+                        log(f'{label}免登录接口失败（{sources.short_error(exc)}），将改用采集窗口直采 X 趋势。')
+                    else:
+                        log(f'{label}采集失败：{sources.short_error(exc)}')
+
+        browser_rules = []
+
+        def handle_rule(rule, items, error, note=''):
+            nonlocal total_new
+            label = f"{PLATFORMS[rule['platform']]}·{MODES[rule['mode']]}「{rule['target']}」"
+            if error:
+                _record_rule(rule['id'], error)
+                log(f'{label}：{error}')
+                return
+            opts = rule.get('options') or {}
+            kept = []
+            for it in items:
+                if is_excluded(it['title'] + ' ' + it['content'], exclude):
+                    continue
+                if opts.get('video_only') and not it.get('has_video'):
+                    continue
+                if it['source'] != 'hotlist' and it['likes'] < rule['min_likes']:
+                    continue
+                it['category'], it['matched'] = rule['category'], rule['target']
+                kept.append(it)
+            new = save_items(kept)
+            total_new += new
+            prefix = f'{note}·' if note else ''
+            summary = f'{prefix}获取 {len(items)} 条，达标 {len(kept)} 条，新增 {new} 条。'
+            _record_rule(rule['id'], summary)
+            log(f'{label}：{summary}')
 
         if scope['rules']:
             rules = [rule for rule in list_rules() if rule['enabled']]
-            pid = settings['hotspot_profile']
-            browser_rules = []
-
-            def handle(rule, items, error):
-                nonlocal total_new
-                label = f"{PLATFORMS[rule['platform']]}·{MODES[rule['mode']]}「{rule['target']}」"
-                if error:
-                    _record_rule(rule['id'], error)
-                    log(f'{label}：{error}')
-                    return
-                kept = [it for it in items if it['likes'] >= rule['min_likes'] or it['source'] == 'hotlist']
-                for item in kept:
-                    item['category'], item['matched'] = rule['category'], rule['target']
-                new = save_items(kept)
-                total_new += new
-                summary = f'获取 {len(items)} 条，达标 {len(kept)} 条，新增 {new} 条。'
-                _record_rule(rule['id'], summary)
-                log(f'{label}：{summary}')
-
             for rule in rules:
                 _check_stop()
+                if rule['platform'] == 'bilibili':
+                    try:
+                        handle_rule(rule, sources.fetch_bilibili_rule(rule, proxy=proxy), None, note='免登录')
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        handle_rule(rule, [], f'B 站免登录搜索失败（{sources.short_error(exc)}）。')
+                    continue
                 if rule['platform'] == 'weibo':
                     try:
-                        handle(rule, sources.fetch_weibo_rule(rule, proxy=proxy), None)
+                        handle_rule(rule, sources.fetch_weibo_rule(rule, proxy=proxy), None, note='免登录')
                         continue
                     except InterruptedError:
                         raise
                     except Exception as exc:
                         if not pid:
-                            handle(rule, [], f'免登录接口不可用（{sources.short_error(exc)}），且未设置采集窗口。')
+                            handle_rule(rule, [], f'免登录接口不可用（{sources.short_error(exc)}），且未设置采集窗口。')
                             continue
+                if rule['platform'] == 'x' and not pid:
+                    if rule['mode'] == 'list':
+                        handle_rule(rule, [], 'X 列表规则需要设置采集窗口。请在「策略与设置 → 热点采集」中指定。')
+                    else:
+                        try:
+                            items = sources.fetch_x_rule_nologin(rule, proxy=proxy, socks_upstream=socks_upstream)
+                            handle_rule(rule, items, None, note='免登录')
+                        except InterruptedError:
+                            raise
+                        except Exception as exc:
+                            handle_rule(rule, [], f'免登录 X 采集失败（{sources.short_error(exc)}），可配置采集窗口提升成功率。')
+                    continue
                 browser_rules.append(rule)
 
             if browser_rules and not pid:
                 for rule in browser_rules:
-                    handle(rule, [], '未设置采集窗口，已跳过。请在「策略与设置 → 热点采集」中指定。')
-            elif browser_rules:
-                from hotspot.browser_collect import run_browser_rules
+                    handle_rule(rule, [], '未设置采集窗口，已跳过。请在「策略与设置 → 热点采集」中指定。')
+                browser_rules = []
+
+        if pid and (browser_rules or need_browser_x_trends):
+            from hotspot.browser_collect import run_browser_rules
+            try:
+                _reserve(pid)
+            except ValueError as exc:
+                log(str(exc))
+            else:
+                def on_browser_rule(rule, items, error):
+                    if error and rule['platform'] == 'x' and rule['mode'] != 'list' and '未登录' in error:
+                        try:
+                            fallback_items = sources.fetch_x_rule_nologin(rule, proxy=proxy, socks_upstream=socks_upstream)
+                            if fallback_items:
+                                handle_rule(rule, fallback_items, None, note='窗口未登录，已自动切免登录')
+                                return
+                        except Exception:
+                            pass
+                    handle_rule(rule, items, error)
+
+                def on_x_trends(items, error):
+                    if error:
+                        log(f'X 趋势（窗口直采）失败：{error}')
+                    elif items:
+                        ingest_hotlist('X 趋势（窗口直采）', items)
+                    else:
+                        log('X 趋势（窗口直采）：未解析到趋势条目，请确认采集窗口已登录 X。')
+
                 try:
-                    _reserve(pid)
-                except ValueError as exc:
-                    log(str(exc))
-                else:
-                    try:
-                        if run_browser_rules(pid, browser_rules, _check_stop, handle):
-                            job['paused'] = True
-                    except InterruptedError:
-                        raise
-                    except Exception as exc:
-                        log(f'采集窗口无法打开：{sources.short_error(exc)}')
-                    finally:
-                        busy_profiles.discard(pid)
+                    if run_browser_rules(pid, browser_rules, _check_stop, on_browser_rule,
+                                         collect_x_trending=need_browser_x_trends, on_x_trends=on_x_trends):
+                        job['paused'] = True
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    log(f'采集窗口无法打开：{sources.short_error(exc)}')
+                finally:
+                    busy_profiles.discard(pid)
+
         prune()
         job['new'] = total_new
         summary = f'采集完成 · 新增 {total_new} 条热点。'

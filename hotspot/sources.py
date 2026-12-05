@@ -1,16 +1,24 @@
-"""免登录公开数据源：微博热搜、抖音热榜、X 趋势（trends24），以及微博免登录搜索接口。
+"""免登录多源公开数据引擎：微博（热搜+文娱）、抖音（热榜+上升）、B站（热门+热搜+分区+搜索）、X（多源趋势+搜索引擎/FxTwitter 免登录推文发现）。
 
-参考 DailyHotApi / TrendRadar 的公开接口思路，全部为只读请求，不需要任何账号。
+参考 DailyHotApi / TrendRadar / x-tweet-fetcher 思路，全部使用 Python 标准库实现：
+- 无 HTTP 代理时可自动借用本机已配置窗口的 SOCKS5 代理访问 X 与境外源；
+- 单一接口失败时自动降级到备用数据源。
 """
+from datetime import datetime
 import gzip
 import html
+import http.client
 import http.cookiejar
 import json
 import re
+import ssl
+import struct
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from drivers.proxy_bridge import connect_upstream, encode_domain
 
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36')
@@ -55,8 +63,103 @@ def strip_html(text):
     return html.unescape(re.sub(r'<[^>]+>', '', text)).strip()
 
 
-def opener(proxy='', jar=None):
-    handlers = [urllib.request.ProxyHandler({'http': proxy, 'https': proxy} if proxy else {})]
+# ---------- HTTP / SOCKS5 传输层 ----------
+
+class _SocksHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, port=None, upstream=None, **kwargs):
+        super().__init__(host, port=port, **kwargs)
+        self._upstream = upstream
+
+    def connect(self):
+        port = int(self.port or 80)
+        sock = connect_upstream(self._upstream, 3, encode_domain(self.host), struct.pack('>H', port),
+                                timeout=self.timeout or 15)
+        sock.settimeout(self.timeout or 15)
+        self.sock = sock
+
+
+class _SocksHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port=None, upstream=None, **kwargs):
+        super().__init__(host, port=port, **kwargs)
+        self._upstream = upstream
+
+    def connect(self):
+        port = int(self.port or 443)
+        raw = connect_upstream(self._upstream, 3, encode_domain(self.host), struct.pack('>H', port),
+                               timeout=self.timeout or 15)
+        raw.settimeout(self.timeout or 15)
+        ctx = self._context if getattr(self, '_context', None) else ssl.create_default_context()
+        self.sock = ctx.wrap_socket(raw, server_hostname=self.host)
+
+
+class _SocksHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, upstream):
+        super().__init__()
+        self._upstream = upstream
+
+    def http_open(self, req):
+        return self.do_open(lambda host, **kw: _SocksHTTPConnection(host, upstream=self._upstream, **kw), req)
+
+
+class _SocksHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, upstream):
+        super().__init__(context=ssl.create_default_context())
+        self._upstream = upstream
+
+    def https_open(self, req):
+        return self.do_open(lambda host, **kw: _SocksHTTPSConnection(host, upstream=self._upstream, **kw), req,
+                            context=self._context)
+
+
+def resolve_socks_upstream(preferred_pid=''):
+    """从本机已保存窗口的 SOCKS5 代理中解析一个上游代理（优先使用采集窗口）。"""
+    import drivers
+    import store
+    import window_manager as wm
+
+    def lookup(pid):
+        if not pid:
+            return None
+        if drivers.is_local(pid):
+            try:
+                return drivers.LOCAL.proxy_of(pid)
+            except Exception:
+                return None
+        wm.init()
+        with store.connect() as db:
+            row = db.execute('SELECT line FROM window_proxies WHERE id=?', (pid,)).fetchone()
+        if row:
+            parts = row['line'].split('|')
+            if len(parts) >= 4 and parts[0].strip() and parts[1].isdigit():
+                return parts[0].strip(), int(parts[1]), parts[2], parts[3]
+        return None
+
+    found = lookup(preferred_pid)
+    if found:
+        return found
+    wm.init()
+    with store.connect() as db:
+        for row in db.execute("SELECT proxy FROM local_profiles WHERE proxy<>'' ORDER BY seq"):
+            try:
+                p = json.loads(row['proxy'])
+                if p.get('host') and p.get('port'):
+                    return p['host'], int(p['port']), p.get('username') or '', p.get('password') or ''
+            except Exception:
+                continue
+        for row in db.execute('SELECT line FROM window_proxies'):
+            parts = row['line'].split('|')
+            if len(parts) >= 4 and parts[0].strip() and parts[1].isdigit():
+                return parts[0].strip(), int(parts[1]), parts[2], parts[3]
+    return None
+
+
+def opener(proxy='', jar=None, socks_upstream=None):
+    if proxy:
+        handlers = [urllib.request.ProxyHandler({'http': proxy, 'https': proxy})]
+    elif socks_upstream:
+        handlers = [urllib.request.ProxyHandler({}), _SocksHTTPHandler(socks_upstream), _SocksHTTPSHandler(socks_upstream)]
+    else:
+        handlers = [urllib.request.ProxyHandler({})]
     if jar is not None:
         handlers.append(urllib.request.HTTPCookieProcessor(jar))
     return urllib.request.build_opener(*handlers)
@@ -76,23 +179,93 @@ def read(op, url, headers=None, timeout=15):
     return data
 
 
+# ---------- 微博（热搜主榜 + 移动端兜底 + 文娱榜） ----------
+
+def parse_weibo_mobile_hot(data, author='微博热搜'):
+    items, seen = [], set()
+    rank = 0
+    for card in (data.get('data') or {}).get('cards') or []:
+        for row in card.get('card_group') or []:
+            word = str(row.get('desc') or '').strip()
+            if not word or word in seen or row.get('promotion'):
+                continue
+            seen.add(word)
+            rank += 1
+            extra = str(row.get('desc_extr') or '')
+            items.append(make_item(
+                platform='weibo', external_id='hot:' + word, author=author, title=word,
+                content=str(row.get('icon_desc') or ''),
+                url='https://s.weibo.com/weibo?q=' + urllib.parse.quote('#' + word + '#'),
+                heat=to_int(extra), hot_rank=rank,
+            ))
+    return items
+
+
 def fetch_weibo_hot(proxy=''):
-    data = json.loads(read(opener(proxy), 'https://weibo.com/ajax/side/hotSearch', {'Referer': 'https://weibo.com/'}))
-    items = []
-    for index, row in enumerate((data.get('data') or {}).get('realtime') or [], 1):
-        if row.get('is_ad') or row.get('topic_ad'):
-            continue
-        word = str(row.get('word') or row.get('note') or '').strip()
-        if not word:
-            continue
-        items.append(make_item(
-            platform='weibo', external_id='hot:' + word, author='微博热搜', title=word,
-            content=str(row.get('label_name') or row.get('icon_desc') or ''),
-            url='https://s.weibo.com/weibo?q=' + urllib.parse.quote('#' + word + '#'),
-            heat=to_int(row.get('num')), hot_rank=index,
-        ))
+    op = opener(proxy)
+    items, seen = [], set()
+    try:
+        data = json.loads(read(op, 'https://weibo.com/ajax/side/hotSearch', {'Referer': 'https://weibo.com/'}))
+        for index, row in enumerate((data.get('data') or {}).get('realtime') or [], 1):
+            if row.get('is_ad') or row.get('topic_ad'):
+                continue
+            word = str(row.get('word') or row.get('note') or '').strip()
+            if not word or word in seen:
+                continue
+            seen.add(word)
+            items.append(make_item(
+                platform='weibo', external_id='hot:' + word, author='微博热搜', title=word,
+                content=str(row.get('label_name') or row.get('icon_desc') or ''),
+                url='https://s.weibo.com/weibo?q=' + urllib.parse.quote('#' + word + '#'),
+                heat=to_int(row.get('num')), hot_rank=index,
+            ))
+    except Exception:
+        pass
+    if not items:
+        mobile_url = ('https://m.weibo.cn/api/container/getIndex?'
+                      'containerid=106003type%3D25%26t%3D3%26disable_hot%3D1%26filter_type%3Drealtimehot')
+        data = json.loads(read(op, mobile_url, {'Referer': 'https://m.weibo.cn/', 'MWeibo-Pwa': '1'}))
+        for item in parse_weibo_mobile_hot(data, '微博热搜'):
+            if item['title'] not in seen:
+                seen.add(item['title'])
+                items.append(item)
+    # 顺带抓取微博文娱榜（吃瓜/短剧/影视主力）
+    try:
+        ent_url = ('https://m.weibo.cn/api/container/getIndex?'
+                   'containerid=106003type%3D25%26t%3D3%26disable_hot%3D1%26filter_type%3Dent')
+        ent_data = json.loads(read(op, ent_url, {'Referer': 'https://m.weibo.cn/', 'MWeibo-Pwa': '1'}, timeout=10))
+        for item in parse_weibo_mobile_hot(ent_data, '微博文娱'):
+            if item['title'] not in seen:
+                seen.add(item['title'])
+                items.append(item)
+    except Exception:
+        pass
     if not items:
         raise ValueError('微博热搜返回为空')
+    return items
+
+
+# ---------- 抖音（热榜 + 实时上升热点 + 备用接口） ----------
+
+def parse_douyin_hot_data(data):
+    payload = data.get('data') if isinstance(data.get('data'), dict) else data
+    items, seen = [], set()
+    for field, author in (('word_list', '抖音热榜'), ('trending_list', '抖音上升热点')):
+        for index, row in enumerate((payload.get(field)) or [], 1):
+            word = str(row.get('word') or '').strip()
+            if not word:
+                continue
+            sentence = str(row.get('sentence_id') or '')
+            ext_id = 'hot:' + (sentence or word)
+            if ext_id in seen:
+                continue
+            seen.add(ext_id)
+            items.append(make_item(
+                platform='douyin', external_id=ext_id, author=author, title=word,
+                url=(f'https://www.douyin.com/hot/{sentence}' if sentence
+                     else 'https://www.douyin.com/search/' + urllib.parse.quote(word)),
+                heat=to_int(row.get('hot_value')), hot_rank=index,
+            ))
     return items
 
 
@@ -101,58 +274,349 @@ def fetch_douyin_hot(proxy=''):
     op = opener(proxy, jar)
     try:
         read(op, 'https://www.douyin.com/passport/general/login_guiding_strategy/?aid=6383',
-             {'Referer': 'https://www.douyin.com/'})
+             {'Referer': 'https://www.douyin.com/'}, timeout=10)
     except Exception:
         pass
-    url = ('https://www.douyin.com/aweme/v1/web/hot/search/list/?device_platform=webapp&aid=6383'
-           '&channel=channel_pc_web&detail_list=1')
-    data = json.loads(read(op, url, {'Referer': 'https://www.douyin.com/'}))
     items = []
-    for index, row in enumerate(((data.get('data') or {}).get('word_list')) or [], 1):
-        word = str(row.get('word') or '').strip()
-        if not word:
-            continue
-        sentence = str(row.get('sentence_id') or '')
-        items.append(make_item(
-            platform='douyin', external_id='hot:' + (sentence or word), author='抖音热榜', title=word,
-            url=(f'https://www.douyin.com/hot/{sentence}' if sentence
-                 else 'https://www.douyin.com/search/' + urllib.parse.quote(word)),
-            heat=to_int(row.get('hot_value')), hot_rank=index,
-        ))
+    primary = ('https://www.douyin.com/aweme/v1/web/hot/search/list/?device_platform=webapp&aid=6383'
+               '&channel=channel_pc_web&detail_list=1')
+    try:
+        items = parse_douyin_hot_data(json.loads(read(op, primary, {'Referer': 'https://www.douyin.com/'})))
+    except Exception:
+        pass
+    if not items:
+        fallback = 'https://www.iesdouyin.com/web/api/v2/hotsearch/billboard/word/'
+        items = parse_douyin_hot_data(json.loads(read(op, fallback, {'Referer': 'https://www.iesdouyin.com/'})))
     if not items:
         raise ValueError('抖音热榜返回为空')
     return items
 
 
-def fetch_x_trends(proxy='', region=''):
-    url = 'https://trends24.in/' + (region.strip('/') + '/' if region else '')
-    text = read(opener(proxy), url, {'Accept': 'text/html'}).decode('utf-8', 'replace')
+# ---------- B 站（全站热门 + 热搜 + 动画/影视分区 + 免登录搜索） ----------
+
+def parse_bilibili_popular(data, author_prefix='B站热门', source='hotlist'):
+    items, seen = [], set()
+    rows = (data.get('data') or {}).get('list') or []
+    for index, row in enumerate(rows, 1):
+        bvid = str(row.get('bvid') or '').strip()
+        title = strip_html(row.get('title'))
+        if not bvid or not title or bvid in seen:
+            continue
+        seen.add(bvid)
+        stat = row.get('stat') or {}
+        owner = (row.get('owner') or {}).get('name') or ''
+        tname = str(row.get('tname') or '').strip()
+        desc = str(row.get('desc') or '').strip()
+        pub = row.get('pubdate')
+        published = datetime.fromtimestamp(int(pub)).strftime('%Y-%m-%d %H:%M') if str(pub).isdigit() else ''
+        views = to_int(stat.get('view'))
+        items.append(make_item(
+            platform='bilibili', source=source, external_id='bv:' + bvid,
+            author=(f'{owner}（{tname}）' if owner and tname else (owner or author_prefix)),
+            title=title, content=desc[:400], url=f'https://www.bilibili.com/video/{bvid}',
+            likes=to_int(stat.get('like')), comments=to_int(stat.get('reply')),
+            shares=to_int(stat.get('share')), views=views, heat=views, hot_rank=index,
+            has_video=True, published_at=published,
+        ))
+    return items
+
+
+def parse_bilibili_hotword(data):
+    items, seen = [], set()
+    for index, row in enumerate(data.get('list') or [], 1):
+        word = str(row.get('show_name') or row.get('keyword') or '').strip()
+        if not word or word in seen:
+            continue
+        seen.add(word)
+        items.append(make_item(
+            platform='bilibili', source='hotlist', external_id='bhot:' + word,
+            author='B站热搜', title=word,
+            url='https://search.bilibili.com/all?keyword=' + urllib.parse.quote(word),
+            heat=to_int(row.get('heat_score') or (100 - index) * 10000), hot_rank=index,
+        ))
+    return items
+
+
+def fetch_bilibili_hot(proxy=''):
+    op = opener(proxy)
+    headers = {'Referer': 'https://www.bilibili.com/'}
+    items, seen = [], set()
+
+    def merge(batch):
+        for item in batch:
+            if item['external_id'] not in seen:
+                seen.add(item['external_id'])
+                items.append(item)
+
+    try:
+        popular = json.loads(read(op, 'https://api.bilibili.com/x/web-interface/popular?ps=30&pn=1', headers))
+        merge(parse_bilibili_popular(popular, 'B站热门'))
+    except Exception:
+        pass
+    try:
+        hotword = json.loads(read(op, 'https://s.search.bilibili.com/main/hotword', headers, timeout=10))
+        merge(parse_bilibili_hotword(hotword))
+    except Exception:
+        pass
+    # 动画(1)与影视(181)分区热门（漫剧/影视未删减主力）
+    for rid, tag in ((1, 'B站动画榜'), (181, 'B站影视榜')):
+        try:
+            rank_data = json.loads(read(op, f'https://api.bilibili.com/x/web-interface/ranking/v2?rid={rid}&type=all',
+                                        headers, timeout=10))
+            merge(parse_bilibili_popular(rank_data, tag)[:15])
+        except Exception:
+            pass
+    if not items:
+        raise ValueError('B 站热门返回为空')
+    return items
+
+
+def bilibili_mid(target):
+    match = re.search(r'(?:space\.bilibili\.com/|^)(\d{1,16})(?:\b|/|$|\?)', target.strip())
+    if not match:
+        raise ValueError('B 站 UP 主请填写数字 UID 或空间链接（space.bilibili.com/12345）。')
+    return match.group(1)
+
+
+def parse_bilibili_search(data, rule):
+    if not isinstance(data, dict) or data.get('code') != 0:
+        raise SourceBlocked('B 站搜索接口暂时受限')
+    items, seen = [], set()
+    for row in (data.get('data') or {}).get('result') or []:
+        bvid = str(row.get('bvid') or '').strip()
+        title = strip_html(row.get('title'))
+        if not bvid or not title or bvid in seen:
+            continue
+        seen.add(bvid)
+        pub = row.get('pubdate')
+        published = datetime.fromtimestamp(int(pub)).strftime('%Y-%m-%d %H:%M') if str(pub).isdigit() else ''
+        views = to_int(row.get('play'))
+        items.append(make_item(
+            platform='bilibili', source=rule['mode'], external_id='bv:' + bvid,
+            author=str(row.get('author') or ''), title=title,
+            content=strip_html(row.get('description'))[:400],
+            url=f'https://www.bilibili.com/video/{bvid}',
+            likes=to_int(row.get('like') or row.get('favorites')),
+            comments=to_int(row.get('review')), shares=0, views=views, heat=views,
+            has_video=True, published_at=published,
+        ))
+    return items
+
+
+def fetch_bilibili_rule(rule, proxy=''):
+    jar = http.cookiejar.CookieJar()
+    op = opener(proxy, jar)
+    try:
+        read(op, 'https://www.bilibili.com/', {'Accept': 'text/html'}, timeout=10)
+    except Exception:
+        pass
+    options = rule.get('options') or {}
+    order = 'pubdate' if options.get('sort') == 'latest' else 'click'
+    keyword = rule['target'] if rule['mode'] == 'keyword' else bilibili_mid(rule['target'])
+    params = {'search_type': 'video', 'keyword': keyword, 'order': order, 'page': 1}
+    url = 'https://api.bilibili.com/x/web-interface/search/type?' + urllib.parse.urlencode(params)
+    data = json.loads(read(op, url, {'Referer': 'https://search.bilibili.com/'}))
+    items = parse_bilibili_search(data, rule)
+    if rule['mode'] == 'account':
+        mid = bilibili_mid(rule['target'])
+        rows = (data.get('data') or {}).get('result') or []
+        allowed = {str(r.get('bvid')) for r in rows if str(r.get('mid') or '') == mid}
+        if allowed:
+            items = [it for it in items if it['external_id'] in {'bv:' + b for b in allowed}]
+    return items
+
+
+# ---------- X（多源免登录趋势 + 搜索引擎/FxTwitter 免登录推文发现） ----------
+
+def parse_trends24(text, region=''):
     block = re.search(r'<ol[^>]*class="[^"]*trend-card__list[^"]*"[^>]*>(.*?)</ol>', text, re.S)
     if not block:
-        raise ValueError('未解析到 X 趋势列表')
-    items = []
+        return []
+    items, seen = [], set()
     for index, li in enumerate(re.findall(r'<li[^>]*>(.*?)</li>', block.group(1), re.S), 1):
         anchor = re.search(r'<a[^>]*>(.*?)</a>', li, re.S)
         if not anchor:
             continue
         name = strip_html(anchor.group(1))
-        if not name:
+        if not name or name in seen:
             continue
+        seen.add(name)
         count = re.search(r'data-count="(\d+)"', li)
+        if not count:
+            count_span = re.search(r'<span[^>]*class="[^"]*tweet-count[^"]*"[^>]*>(.*?)</span>', li, re.S)
+            heat = to_int(strip_html(count_span.group(1))) if count_span else 0
+        else:
+            heat = int(count.group(1))
         items.append(make_item(
             platform='x', external_id=f'trend:{region or "worldwide"}:{name}', author='X 趋势', title=name,
             url='https://x.com/search?' + urllib.parse.urlencode({'q': name, 'src': 'trend_click'}),
-            heat=int(count.group(1)) if count else 0, hot_rank=index,
+            heat=heat, hot_rank=index,
         ))
-    if not items:
-        raise ValueError('X 趋势列表为空')
+    return items
+
+
+def parse_getdaytrends(text, region=''):
+    tbody = re.search(r'<table[^>]*class="[^"]*trends[^"]*"[^>]*>(.*?)</table>', text, re.S)
+    scope = tbody.group(1) if tbody else text
+    items, seen = [], set()
+    for index, match in enumerate(re.finditer(
+        r'<a[^>]*class="[^"]*string[^"]*"[^>]*>(.*?)</a>(?:.*?<span[^>]*class="[^"]*desc[^"]*"[^>]*>(.*?)</span>)?',
+        scope, re.S,
+    ), 1):
+        name = strip_html(match.group(1))
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        desc = strip_html(match.group(2) or '')
+        heat_match = re.search(r'([0-9.,]+\s*[kKmM万亿]?)', desc)
+        items.append(make_item(
+            platform='x', external_id=f'trend:{region or "worldwide"}:{name}', author='X 趋势', title=name,
+            url='https://x.com/search?' + urllib.parse.urlencode({'q': name, 'src': 'trend_click'}),
+            heat=to_int(heat_match.group(1)) if heat_match else 0, hot_rank=index,
+        ))
+        if len(items) >= 50:
+            break
+    return items
+
+
+def fetch_x_trends(proxy='', region='', socks_upstream=None):
+    op = opener(proxy, socks_upstream=socks_upstream)
+    slug = region.strip('/') + '/' if region else ''
+    errors = []
+    sources = [
+        ('trends24', 'https://trends24.in/' + slug, parse_trends24),
+        ('getdaytrends', 'https://getdaytrends.com/' + slug, parse_getdaytrends),
+    ]
+    for label, url, parser in sources:
+        try:
+            text = read(op, url, {'Accept': 'text/html'}, timeout=15).decode('utf-8', 'replace')
+            items = parser(text, region)
+            if items:
+                return items
+            errors.append(f'{label}: 未解析到列表')
+        except Exception as exc:
+            errors.append(f'{label}: {short_error(exc)}')
+    raise ValueError('；'.join(errors) or 'X 趋势获取失败')
+
+
+def extract_x_status_links(html_text, limit=15):
+    """从搜索引擎 HTML 中提取去重后的 (handle, tweet_id) 列表。"""
+    decoded = urllib.parse.unquote(html.unescape(html_text or ''))
+    found, seen = [], set()
+    for handle, tid in re.findall(r'https?://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/(\d{10,22})', decoded):
+        if tid in seen or handle.lower() in ('i', 'web', 'intent', 'share', 'home'):
+            continue
+        seen.add(tid)
+        found.append((handle, tid))
+        if len(found) >= limit:
+            break
+    return found
+
+
+def parse_fxtwitter(data, rule):
+    tweet = (data or {}).get('tweet') if isinstance(data, dict) else None
+    if not isinstance(tweet, dict) or not tweet.get('id'):
+        return None
+    author = tweet.get('author') or {}
+    screen = str(author.get('screen_name') or '').strip()
+    text = str(tweet.get('text') or '').strip()
+    text = re.sub(r'\s*https://t\.co/\S+$', '', text).strip()
+    media = tweet.get('media') or {}
+    videos = media.get('videos') or []
+    has_video = bool(videos) or any((m or {}).get('type') in ('video', 'gif') for m in (media.get('all') or []))
+    published = ''
+    raw_time = str(tweet.get('created_at') or '')
+    try:
+        published = datetime.strptime(raw_time, '%a %b %d %H:%M:%S %z %Y').astimezone().strftime('%Y-%m-%d %H:%M')
+    except ValueError:
+        published = raw_time[:16]
+    tid = str(tweet['id'])
+    return make_item(
+        platform='x', source=rule['mode'], external_id=tid,
+        author=('@' + screen if screen else str(author.get('name') or '')),
+        title=(text.split('\n', 1)[0][:120] or '（无正文）'), content=text,
+        url=f'https://x.com/{screen or "i"}/status/{tid}',
+        likes=to_int(tweet.get('likes')), comments=to_int(tweet.get('replies')),
+        shares=to_int(tweet.get('retweets')), views=to_int(tweet.get('views')),
+        has_video=has_video, published_at=published,
+    )
+
+
+def parse_syndication(data, rule):
+    if not isinstance(data, dict) or not data.get('id_str'):
+        return None
+    user = data.get('user') or {}
+    screen = str(user.get('screen_name') or '').strip()
+    text = str(data.get('text') or '').strip()
+    text = re.sub(r'\s*https://t\.co/\S+$', '', text).strip()
+    media = data.get('mediaDetails') or []
+    has_video = bool(data.get('video')) or any(m.get('type') in ('video', 'animated_gif') for m in media)
+    tid = str(data['id_str'])
+    return make_item(
+        platform='x', source=rule['mode'], external_id=tid,
+        author=('@' + screen if screen else str(user.get('name') or '')),
+        title=(text.split('\n', 1)[0][:120] or '（无正文）'), content=text,
+        url=f'https://x.com/{screen or "i"}/status/{tid}',
+        likes=to_int(data.get('favorite_count')), comments=to_int(data.get('conversation_count')),
+        shares=to_int(data.get('retweet_count')), views=0,
+        has_video=has_video, published_at=str(data.get('created_at') or '')[:16],
+    )
+
+
+def fetch_x_rule_nologin(rule, proxy='', socks_upstream=None):
+    """免登录 X 关键词/博主采集：搜索引擎 site:x.com 发现推文 + FxTwitter/Syndication 补全互动与视频标记。"""
+    if rule['mode'] == 'list':
+        raise SourceBlocked('X 列表规则需要在「策略与设置」指定已登录 X 的采集窗口。')
+    op = opener(proxy, socks_upstream=socks_upstream)
+    options = rule.get('options') or {}
+    if rule['mode'] == 'account':
+        from hotspot.browser_collect import x_handle
+        handle = x_handle(rule['target'])
+        q = f'site:x.com/{handle}/status'
+    else:
+        q = f'site:x.com/status {rule["target"]}'
+        if options.get('video_only'):
+            q += ' video'
+        handle = None
+
+    links = []
+    search_urls = [
+        'https://html.duckduckgo.com/html/?' + urllib.parse.urlencode({'q': q}),
+        'https://www.bing.com/search?' + urllib.parse.urlencode({'q': q}),
+    ]
+    for search_url in search_urls:
+        try:
+            body = read(op, search_url, {'Accept': 'text/html'}, timeout=15).decode('utf-8', 'replace')
+            links = extract_x_status_links(body, limit=12)
+            if handle:
+                links = [(h, tid) for h, tid in links if h.lower() == handle.lower()]
+            if links:
+                break
+        except Exception:
+            continue
+
+    items = []
+    for h, tid in links:
+        item = None
+        try:
+            fx = json.loads(read(op, f'https://api.fxtwitter.com/{h}/status/{tid}', timeout=10))
+            item = parse_fxtwitter(fx, rule)
+        except Exception:
+            try:
+                syn = json.loads(read(op, f'https://cdn.syndication.twimg.com/tweet-result?id={tid}&token=1', timeout=10))
+                item = parse_syndication(syn, rule)
+            except Exception:
+                continue
+        if item:
+            items.append(item)
     return items
 
 
 HOTLISTS = {
-    'weibo': ('微博热搜', lambda proxy, region: fetch_weibo_hot(proxy)),
-    'douyin': ('抖音热榜', lambda proxy, region: fetch_douyin_hot(proxy)),
-    'x': ('X 趋势', lambda proxy, region: fetch_x_trends(proxy, region)),
+    'weibo': ('微博热搜+文娱', lambda proxy, region, socks=None: fetch_weibo_hot(proxy)),
+    'douyin': ('抖音热榜+上升', lambda proxy, region, socks=None: fetch_douyin_hot(proxy)),
+    'bilibili': ('B 站热门+热搜', lambda proxy, region, socks=None: fetch_bilibili_hot(proxy)),
+    'x': ('X 趋势', lambda proxy, region, socks=None: fetch_x_trends(proxy, region, socks_upstream=socks)),
 }
 
 
@@ -220,7 +684,7 @@ def short_error(exc):
     if isinstance(exc, urllib.error.HTTPError):
         return f'HTTP {exc.code}'
     if isinstance(exc, urllib.error.URLError):
-        return '网络不可达（如需访问境外源，请在设置中填写 HTTP 代理）'
+        return '网络不可达（请在设置中填写 HTTP 代理，或开启自动借用窗口 SOCKS5 代理）'
     if isinstance(exc, (TimeoutError, OSError)) and 'timed out' in str(exc):
         return '请求超时'
     text = str(exc).strip()
