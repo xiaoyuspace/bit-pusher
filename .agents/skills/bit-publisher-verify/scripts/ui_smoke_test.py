@@ -33,8 +33,13 @@ STATE = {
 PROFILES = {'profiles': [
     {'id': 'lc_0123456789abcdef', 'name': '自建1', 'seq': 10001, 'proxy_ip': '1.2.3.4', 'proxy_user': 'u',
      'remark': '', 'driver': 'local_chrome', 'fingerprint': '1440×900 · 8 核 · 8GB · zh-CN',
+     'window_platform': 'x', 'startup_url': 'https://x.com/home',
      'state': 'ready', 'reason': '窗口已创建', 'checked': now},
-], 'drivers': {'bit_online': False, 'bit_error': '', 'bit_count': 0, 'local_count': 1}}
+    {'id': 'lc_fedcba9876543210', 'name': 'B站号', 'seq': 10002, 'proxy_ip': '1.2.3.5', 'proxy_user': 'u2',
+     'remark': '', 'driver': 'local_chrome', 'fingerprint': '1280×800 · 4 核 · 4GB · zh-CN',
+     'window_platform': 'bilibili', 'startup_url': 'https://www.bilibili.com/',
+     'state': 'ready', 'reason': '窗口已创建（哔哩哔哩网址），默认可使用。', 'checked': now},
+], 'drivers': {'bit_online': False, 'bit_error': '', 'bit_count': 0, 'local_count': 2}}
 HOTSPOTS = {'items': [
     {'id': 1, 'platform': 'weibo', 'source': 'hotlist', 'external_id': 'hot:a', 'category': '吃瓜', 'matched': '官宣',
      'author': '微博热搜', 'title': '某明星官宣', 'content': '', 'url': 'https://s.weibo.com/', 'likes': 0, 'comments': 0,
@@ -50,6 +55,7 @@ HOTSPOTS = {'items': [
 
 MOCKS = {'/api/state': STATE, '/api/profiles': PROFILES, '/api/hotspots': HOTSPOTS}
 posts = []
+post_payloads = []
 
 
 def handle(route):
@@ -62,6 +68,10 @@ def handle(route):
     data = MOCKS.get(path)
     if request.method == 'POST':
         posts.append(path)
+        try:
+            post_payloads.append((path, request.post_data_json))
+        except Exception:
+            post_payloads.append((path, None))
         data = {'ok': True, 'settings': SETTINGS, 'rules': HOTSPOTS['rules'], 'path': r'C:\chrome.exe', 'changed': 1}
     return route.fulfill(body=json.dumps(data or {}, ensure_ascii=False), content_type='application/json')
 
@@ -121,13 +131,29 @@ def main():
 
         page.click('#manageWindows')
         page.wait_for_timeout(500)
-        assert '自建 Chrome' in page.inner_text('#windowList')
+        list_text = page.inner_text('#windowList')
+        assert '自建 Chrome' in list_text and '哔哩哔哩' in list_text
         page.click('#windowCreate')
         assert page.is_visible('#driverFields') and page.is_visible('#localFields')
+        assert page.is_visible('#windowPlatform') and page.input_value('#windowPlatform') == 'x'
+        assert page.is_visible('#tokensField') and page.is_enabled('#windowTokens')
+        page.fill('#windowTokens', 'demo-pass-JBSWY3DPEHPK3PXP-abcdef1234567890abcdef1234567890')
+        for plat, keyword in [('bilibili', '哔哩哔哩'), ('weibo', '微博'), ('collector', '采集窗口')]:
+            page.select_option('#windowPlatform', plat)
+            assert not page.is_visible('#tokensField'), f'{plat} 时应隐藏 X 登录信息'
+            assert page.is_disabled('#windowTokens') and page.input_value('#windowTokens') == ''
+            assert keyword in page.inner_text('#windowTargets')
+        page.fill('#windowNames', '测试采集窗')
+        page.click('#windowSubmit')
+        page.wait_for_timeout(400)
+        win_posts = [body for path, body in post_payloads if path == '/api/windows']
+        assert win_posts and win_posts[-1]['platform'] == 'collector' and win_posts[-1]['tokens'] == '', win_posts
+        page.click('#windowCreate')
+        assert page.input_value('#windowPlatform') == 'x' and page.is_visible('#tokensField')
         page.select_option('#windowDriver', 'bitbrowser')
         assert not page.is_visible('#localFields')
         page.click('#windowsClose')
-        print('PASS 窗口与环境：驱动列与新建表单')
+        print('PASS 窗口与环境：驱动列、平台网址切换与仅推特显示 X 登录信息')
 
         page.goto(BASE + '/#settings')
         page.wait_for_timeout(800)

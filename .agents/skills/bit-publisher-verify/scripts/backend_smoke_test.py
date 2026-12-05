@@ -126,7 +126,11 @@ def test_local_driver():
     drivers.LOCAL.delete(no_proxy)
     assert not (local_chrome.profile_root() / no_proxy).exists()
     assert wm.create_options({'driver': 'local_chrome', 'language': 'ja-JP', 'timezone': 'Asia/Tokyo'})['driver'] == 'local_chrome'
+    assert wm.create_options({'driver': 'local_chrome'})['platform'] == 'x'
+    for plat in ('x', 'bilibili', 'weibo', 'collector'):
+        assert wm.create_options({'driver': 'local_chrome', 'platform': plat})['platform'] == plat
     expect_error(wm.create_options, {'driver': 'other'}, contains='驱动')
+    expect_error(wm.create_options, {'driver': 'local_chrome', 'platform': 'tiktok'}, contains='平台网址')
     expect_error(wm.proxy_exit_ip, 'abc123', contains='代理账密')
     try:
         print('  本机 Chrome：', local_chrome.find_chrome())
@@ -291,6 +295,80 @@ def test_http_routes(local_pid):
     ok('HTTP 路由（状态、窗口、热点、规则、设置、鉴权）')
 
 
+def test_window_platforms():
+    import drivers.bitbrowser as bb
+
+    # 1. 自建 Chrome 四种平台网址的 startup_url 与识别
+    expected_urls = {
+        'x': 'https://x.com/home',
+        'bilibili': 'https://www.bilibili.com/',
+        'weibo': 'https://weibo.com/',
+        'collector': 'about:blank',
+    }
+    created = {}
+    for plat, url in expected_urls.items():
+        pid = drivers.LOCAL.create(f'窗-{plat}', '', None, platform=plat)
+        created[plat] = pid
+    listed = {row['id']: row for row in drivers.LOCAL.list_profiles()}
+    for plat, url in expected_urls.items():
+        row = listed[created[plat]]
+        assert row['startup_url'] == url and row['window_platform'] == plat, row
+        drivers.LOCAL.delete(created[plat])
+
+    # 2. 比特浏览器 create 载荷校验（模拟本地 API）
+    calls = []
+    original_bit = bb.bit
+    def fake_bit(path, body):
+        calls.append((path, body))
+        return {'id': 'bit_' + str(len(calls))}
+    bb.bit = fake_bit
+    try:
+        drivers.BIT.create('X窗', 'r1', platform='x')
+        drivers.BIT.create('B窗', 'r2', platform='bilibili')
+        drivers.BIT.create('微窗', 'r3', platform='weibo')
+        drivers.BIT.create('采窗', 'r4', platform='collector')
+    finally:
+        bb.bit = original_bit
+    assert calls[0][1]['platform'] == 'https://x.com' and calls[0][1]['url'] == 'https://x.com/home' and calls[0][1]['platformIcon'] == 'x.com'
+    assert calls[1][1]['platform'] == 'https://www.bilibili.com' and calls[1][1]['url'] == 'https://www.bilibili.com/' and calls[1][1]['platformIcon'] == 'bilibili.com'
+    assert calls[2][1]['platform'] == 'https://weibo.com' and calls[2][1]['url'] == 'https://weibo.com/' and calls[2][1]['platformIcon'] == 'weibo.com'
+    assert calls[3][1]['platform'] == '' and calls[3][1]['url'] == '' and 'platformIcon' not in calls[3][1]
+
+    # 3. 只有推特网址允许填入 X token；其他平台传 token 必须报错拒绝
+    _, state = invoke('GET', '/api/state')
+    token = state['token']
+    sample_x_login = 'testuser-pass123-JBSWY3DPEHPK3PXP-abcdef1234567890abcdef1234567890'
+    for plat in ('bilibili', 'weibo', 'collector'):
+        status, data = invoke('POST', '/api/windows', {
+            'action': 'create', 'driver': 'local_chrome', 'platform': plat,
+            'names': f'测试-{plat}', 'tokens': sample_x_login,
+        }, token)
+        assert status == 400 and '只有选择推特网址' in data['error'], (plat, status, data)
+
+    # 推特允许解析 X token
+    prepared = wm.prepare({'action': 'create', 'driver': 'local_chrome', 'platform': 'x',
+                           'names': '推特窗', 'tokens': sample_x_login})
+    assert len(prepared[4]) == 1 and prepared[4][0][1] == 'abcdef1234567890abcdef1234567890'
+
+    # 非推特平台不填 token 可正常创建并记录平台
+    for plat, url in (('bilibili', 'https://www.bilibili.com/'), ('collector', 'about:blank')):
+        status, data = invoke('POST', '/api/windows', {
+            'action': 'create', 'driver': 'local_chrome', 'platform': plat,
+            'names': f'实建-{plat}', 'tokens': '',
+        }, token)
+        assert status == 200 and data['ok'] is True, (plat, status, data)
+        deadline = time.time() + 10
+        while wm.job['running'] and time.time() < deadline:
+            time.sleep(0.05)
+        assert not wm.job['running'] and wm.job['results'], wm.job
+        new_pid = wm.job['results'][0]['id']
+        rows = {w['id']: w for w in wm.listing()}
+        assert rows[new_pid]['window_platform'] == plat and rows[new_pid]['startup_url'] == url
+        assert not rows[new_pid].get('username')
+        drivers.LOCAL.delete(new_pid)
+    ok('新建窗口平台网址选择与仅推特允许 X token 校验')
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -305,6 +383,7 @@ def main():
         test_parsers()
         test_hotspot_store_and_job()
         test_http_routes(pid)
+        test_window_platforms()
         assert humanize.get_pace('fast').queue_cooldown == (10.0, 25.0)
         assert [p['id'] for p in platforms.list_platforms()] == ['x', 'bilibili', 'weibo']
     print(f'ALL_TESTS_PASSED ({len(PASSED)} groups)')

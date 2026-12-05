@@ -3,6 +3,7 @@ import json
 import time
 import urllib.request
 from urllib.parse import urlparse
+from drivers import get_window_platform, infer_window_platform
 
 API = 'http://127.0.0.1:54345'
 
@@ -56,11 +57,14 @@ class BitBrowserDriver:
             for row in fresh:
                 seen.add(row['id'])
                 proxied = row.get('proxyType') != 'noproxy'
+                raw_url = row.get('url') or row.get('platform') or ''
                 result.append({**{k: row.get(k) for k in ('id', 'name', 'seq')},
                                'proxy_ip': (row.get('host') or '') if proxied else '',
                                'proxy_user': (row.get('proxyUserName') or '') if proxied else '',
                                'remark': row.get('remark') or '',
-                               'driver': self.kind})
+                               'driver': self.kind,
+                               'startup_url': raw_url,
+                               'window_platform': infer_window_platform(row.get('platform') or row.get('url') or '')})
             if not fresh or len(result) >= int(data.get('totalNum', len(result))):
                 return result
         raise RuntimeError('窗口分页超出限制。')
@@ -77,10 +81,13 @@ class BitBrowserDriver:
     def detail(self, pid):
         return bit('/browser/detail', {'id': pid})
 
-    def create(self, name, remark, proxy=None, **_):
-        result = bit('/browser/update', dict(name=name, platform='https://x.com', platformIcon='x.com',
-                                             url='https://x.com/home', remark=remark, browserFingerPrint={},
-                                             **(proxy or {})))
+    def create(self, name, remark, proxy=None, platform='x', **_):
+        spec = get_window_platform(platform)
+        payload = dict(name=name, platform=spec['platform'], url=spec.get('bit_url', spec['url']),
+                       remark=remark, browserFingerPrint={}, **(proxy or {}))
+        if spec['platform_icon']:
+            payload['platformIcon'] = spec['platform_icon']
+        result = bit('/browser/update', payload)
         return result['id']
 
     def update(self, pid, *, proxy=None, remark=None, token=None, fresh_session=False):

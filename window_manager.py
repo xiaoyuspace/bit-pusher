@@ -22,6 +22,14 @@ def init():
 
         db.execute("CREATE TABLE IF NOT EXISTS window_proxies(id TEXT PRIMARY KEY,line TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS window_accounts(id TEXT PRIMARY KEY, username TEXT, password TEXT, twofa TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS window_platforms(id TEXT PRIMARY KEY, platform TEXT NOT NULL)")
+
+
+def save_window_platform(pid, platform):
+    if platform in drivers.WINDOW_PLATFORMS:
+        init()
+        with store.connect() as db:
+            db.execute('INSERT OR REPLACE INTO window_platforms VALUES (?,?)', (pid, platform))
 
 
 def save_account(pid, account):
@@ -143,12 +151,17 @@ def listing():
         saved = dict(db.execute('SELECT id,line FROM window_proxies'))
         accounts = {row['id']: dict(row) for row in db.execute(
             'SELECT id, username, password AS account_password, twofa FROM window_accounts')}
+        saved_platforms = dict(db.execute('SELECT id,platform FROM window_platforms'))
     windows = []
     for profile in profiles():
         line = saved.get(profile['id'])
         if line:
             host, _, username, password, _ = line.split('|')
             profile.update(proxy_ip=host, proxy_user=username, proxy_password=password)
+        platform = saved_platforms.get(profile['id']) or profile.get('window_platform') or ''
+        if platform in drivers.WINDOW_PLATFORMS:
+            profile['window_platform'] = platform
+            profile['window_platform_label'] = drivers.WINDOW_PLATFORMS[platform]['label']
         windows.append({**profile, **accounts.get(profile['id'], {}), **state(profile['id'])})
     return windows
 
@@ -401,6 +414,10 @@ def prepare(body):
         raise ValueError('窗口名最长 100 字。')
     proxies=[s.strip() for s in str(body.get('proxies','')).splitlines() if s.strip()]
     tokens=[s.strip() for s in str(body.get('tokens','')).splitlines() if s.strip()]
+    if action == 'create':
+        opts = create_options(body)
+        if tokens and not drivers.get_window_platform(opts['platform'])['allows_x_token']:
+            raise ValueError('只有选择推特网址时，才可填写 X 登录信息（token）。')
     for values in (proxies,tokens):
         if values and len(values)!=n:
             raise ValueError('代理和 token 须各按行与窗口数量一致；不修改的整项可留空。')
@@ -477,12 +494,14 @@ def create_options(body):
     kind = body.get('driver') or 'bitbrowser'
     if kind not in drivers.DRIVERS:
         raise ValueError('浏览器驱动类型无效。')
+    platform = body.get('platform') or 'x'
+    drivers.get_window_platform(platform)
     language = body.get('language') or 'zh-CN'
     timezone = str(body.get('timezone') or '').strip()
     if kind == 'local_chrome':
         from drivers.local_chrome import validate_locale
         validate_locale(language, timezone)
-    return {'driver': kind, 'language': language, 'timezone': timezone}
+    return {'driver': kind, 'platform': platform, 'language': language, 'timezone': timezone}
 
 
 def proxy_exit_ip(pid):
@@ -576,8 +595,12 @@ def perform(action,ids,names,patches,tokens,remark,minutes=2,create_opts=None):
             failure = '操作失败，请检查浏览器、窗口状态和输入；未输出凭据。'
             try:
                 if action=='create':
-                    opts = create_opts or {'driver': 'bitbrowser'}
+                    opts = create_opts or {'driver': 'bitbrowser', 'platform': 'x'}
                     driver = drivers.get(opts['driver'])
+                    platform = opts.get('platform') or 'x'
+                    spec = drivers.get_window_platform(platform)
+                    if not spec['allows_x_token']:
+                        account, token = None, ''
                     proxy_patch = patches[index][1] if patches else None
                     if driver is drivers.LOCAL and token and not proxy_patch:
                         failure = '自建 Chrome 窗口写入 X 登录信息前需先填写 SOCKS5 代理。'
@@ -585,8 +608,11 @@ def perform(action,ids,names,patches,tokens,remark,minutes=2,create_opts=None):
                     if driver is drivers.LOCAL:
                         failure = '创建自建 Chrome 窗口失败，请检查语言、时区和代理格式。'
                     pid = driver.create(names[index], remark, proxy_patch,
-                                        language=opts.get('language', 'zh-CN'), timezone=opts.get('timezone', ''))
-                    mark(pid, 'ready', '窗口已创建，默认可使用。')
+                                        language=opts.get('language', 'zh-CN'),
+                                        timezone=opts.get('timezone', ''),
+                                        platform=platform)
+                    save_window_platform(pid, platform)
+                    mark(pid, 'ready', f'窗口已创建（{spec["label"]}），默认可使用。')
                     if patches:
                         save_proxy(pid, patches[index][0])
                     if token:
@@ -614,6 +640,7 @@ def perform(action,ids,names,patches,tokens,remark,minutes=2,create_opts=None):
                     with store.connect() as db:
                         db.execute('DELETE FROM window_proxies WHERE id=?', (pid,))
                         db.execute('DELETE FROM window_accounts WHERE id=?', (pid,))
+                        db.execute('DELETE FROM window_platforms WHERE id=?', (pid,))
                         db.execute('DELETE FROM windows WHERE id=?',(pid,))
                 elif action in ('configure','edit'):
                     driver = drivers.driver_for(pid)

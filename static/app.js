@@ -307,6 +307,13 @@ $('batchRun').onclick=()=>saveBatch(true);
 
 
 const windowLabels={pending:'待配置',ready:'可使用',delete:'待删除'};
+const windowPlatformShort={x:'推特',bilibili:'哔哩哔哩',weibo:'微博',collector:'采集窗口'};
+const windowPlatformInfo={
+ x:{label:'推特网址',allowsToken:true,hint:'每行填写一个窗口名称，可同时创建多个窗口。当前平台：推特网址（https://x.com/home），可按行填写 X 登录信息（token）。'},
+ bilibili:{label:'哔哩哔哩网址',allowsToken:false,hint:'每行填写一个窗口名称，可同时创建多个窗口。当前平台：哔哩哔哩网址（https://www.bilibili.com/），无需填写 X 登录信息。'},
+ weibo:{label:'微博网址',allowsToken:false,hint:'每行填写一个窗口名称，可同时创建多个窗口。当前平台：微博网址（https://weibo.com/），无需填写 X 登录信息。'},
+ collector:{label:'采集窗口',allowsToken:false,hint:'每行填写一个窗口名称，可同时创建多个窗口。当前用途：采集窗口（打开空白页），无需填写 X 登录信息；创建后可在「策略与设置 → 热点采集」中指定为采集窗口。'},
+};
 let chosenWindows=new Set(),wasWindowRunning=false,windowPage=1,windowMode='create';
 let windowPageSize=Number($('windowPageSize').value);
 function taskMatches(t){return ($('taskPlatform').value==='all'||(t.platform||'x')===$('taskPlatform').value)&&($('filter').value==='all'||t.state===$('filter').value)&&[t.profile_name,t.text,t.video].join(' ').toLowerCase().includes($('taskSearch').value.trim().toLowerCase())}
@@ -337,7 +344,7 @@ $('navTasks').onclick=()=>showPage('tasks');
 $('manageWindows').onclick=()=>{showPage('windows');loadProfiles()};
 $('navHotspots').onclick=()=>showPage('hotspots');
 $('navSettings').onclick=()=>showPage('settings');
-function filteredWindows(){return [...windows].sort((a,b)=>a.seq-b.seq).filter(w=>($('windowFilter').value==='all'||$('windowFilter').value===w.state)&&($('windowDriverFilter').value==='all'||(w.driver||'bitbrowser')===$('windowDriverFilter').value)&&`${w.seq} ${w.name} ${w.proxy_ip||''} ${w.remark||''}`.toLowerCase().includes($('windowSearch').value.trim().toLowerCase()))}
+function filteredWindows(){return [...windows].sort((a,b)=>a.seq-b.seq).filter(w=>($('windowFilter').value==='all'||$('windowFilter').value===w.state)&&($('windowDriverFilter').value==='all'||(w.driver||'bitbrowser')===$('windowDriverFilter').value)&&`${w.seq} ${w.name} ${w.proxy_ip||''} ${w.remark||''} ${windowPlatformShort[w.window_platform]||''}`.toLowerCase().includes($('windowSearch').value.trim().toLowerCase()))}
 function currentWindows(){return filteredWindows().slice((windowPage-1)*windowPageSize,windowPage*windowPageSize)}
 function renderWindows(){
  $('windowList').replaceChildren();
@@ -348,7 +355,7 @@ function renderWindows(){
  for(const w of currentWindows()){
   const tr=el('tr'),cell=el('td'),c=el('input');c.type='checkbox';c.checked=chosenWindows.has(w.id);c.setAttribute('aria-label','选择窗口 '+w.name);
   c.onchange=()=>{c.checked?chosenWindows.add(w.id):chosenWindows.delete(w.id);renderWindows()};cell.append(c);tr.append(cell);
-  const title=el('td');title.append(el('div',w.name||'未命名窗口','handle'),el('div','#'+w.seq+' · '+(w.driver==='local_chrome'?'自建 Chrome':'比特浏览器'),'meta'));if(w.fingerprint)title.append(el('div',w.fingerprint,'meta'));tr.append(title);
+  const title=el('td'),metaParts=['#'+w.seq,w.driver==='local_chrome'?'自建 Chrome':'比特浏览器'];if(w.window_platform&&windowPlatformShort[w.window_platform])metaParts.push(windowPlatformShort[w.window_platform]);title.append(el('div',w.name||'未命名窗口','handle'),el('div',metaParts.join(' · '),'meta'));if(w.fingerprint)title.append(el('div',w.fingerprint,'meta'));tr.append(title);
   tr.append(el('td',w.proxy_ip||'—','proxy-cell'),el('td',w.proxy_user||'—'),
    el('td',w.proxy_password||'—'),el('td',w.remark||'—','remark-cell'));
   const status=el('td');status.append(el('span',windowLabels[w.state],'badge '+w.state));tr.append(status);
@@ -450,13 +457,33 @@ $('loginExtractor').addEventListener('close',()=>{
  $('loginExtractStatus').textContent='';
 });
 function closeWindowForm(){$('windowsDialog').close();clearWindowForm()}
+function syncWindowPlatform(){
+ if(windowMode!=='create')return;
+ const info=windowPlatformInfo[$('windowPlatform').value]||windowPlatformInfo.x;
+ const showToken=info.allowsToken;
+ $('tokensField').hidden=!showToken;
+ $('windowTokens').disabled=!showToken;
+ $('openLoginExtractor').disabled=!showToken;
+ if(!showToken)$('windowTokens').value='';
+ $('windowTargets').textContent=info.hint;
+ $('windowFormHint').textContent=showToken
+  ?'代理和 X 登录信息按行与新窗口名称顺序配对。用户名、密码和 2FA 保存在本机，token 用于窗口登录 X。'
+  :'代理按行与新窗口名称顺序配对。当前平台不是推特，不会填入 X 登录信息（token）。';
+}
 function openWindowForm(mode){
  if(mode!=='create'&&!chosenWindows.size)return toast('请先选择窗口');
  windowMode=mode;$('windowForm').reset();
  $('windowFormTitle').textContent={create:'新建窗口',configure:'配置窗口',edit:'修改窗口'}[mode];
- $('namesField').hidden=mode!=='create';$('tokensField').hidden=mode==='edit';$('remarkField').hidden=mode==='configure';$('driverFields').hidden=mode!=='create';syncDriverFields();
+ $('namesField').hidden=mode!=='create';$('tokensField').hidden=mode==='edit';$('windowTokens').disabled=mode==='edit';$('openLoginExtractor').disabled=mode==='edit';$('remarkField').hidden=mode==='configure';$('driverFields').hidden=mode!=='create';syncDriverFields();
  const targets=windows.filter(w=>chosenWindows.has(w.id)).sort((a,b)=>a.seq-b.seq);
- $('windowTargets').textContent=mode==='create'?'每行填写一个窗口名称，可同时创建多个窗口。平台默认为 x.com。':`已选 ${targets.length} 个窗口：`+targets.map(w=>`#${w.seq} ${w.name}`).join('、');
+ if(mode==='create'){
+  syncWindowPlatform();
+ }else{
+  $('windowTargets').textContent=`已选 ${targets.length} 个窗口：`+targets.map(w=>`#${w.seq} ${w.name}`).join('、');
+  $('windowFormHint').textContent=mode==='configure'
+   ?'选中窗口按序号升序，与代理、token 按行配对。用户名、密码和 2FA 保存在本机，token 用于窗口登录。修改代理或 token 会先关闭已打开的对应窗口。'
+   :'修改代理会先关闭已打开的对应窗口。代理整项留空表示不修改。';
+ }
  if(mode==='configure'){
   const note=el('p','同时填写代理和登录信息会按换号处理，先清空对应窗口的本地和云端浏览器数据，再保存新配置。');
   $('windowTargets').append(note);
@@ -478,7 +505,9 @@ async function windowAction(action){
  if(action==='delete'&&!confirm('确定删除这些比特浏览器窗口？窗口数据将被删除：\n'+targets.map(w=>'#'+w.seq+' '+w.name).join('\n')))return;
  $('windowSubmit').disabled=true;
  try{
-  await api('/api/windows',{action,ids:action==='create'?[]:targets.map(w=>w.id),names:action==='create'?$('windowNames').value:'',proxies:['create','configure','edit'].includes(action)?$('windowProxies').value:'',tokens:['create','configure'].includes(action)?$('windowTokens').value:'',remark:$('windowRemark').value,confirm:action==='delete',driver:$('windowDriver').value,language:$('windowLanguage').value,timezone:$('windowTimezone').value.trim()});
+  const platform=$('windowPlatform').value||'x';
+  const sendTokens=action==='configure'||(action==='create'&&platform==='x');
+  await api('/api/windows',{action,ids:action==='create'?[]:targets.map(w=>w.id),names:action==='create'?$('windowNames').value:'',proxies:['create','configure','edit'].includes(action)?$('windowProxies').value:'',tokens:sendTokens?$('windowTokens').value:'',remark:$('windowRemark').value,confirm:action==='delete',driver:$('windowDriver').value,platform:action==='create'?platform:'',language:$('windowLanguage').value,timezone:$('windowTimezone').value.trim()});
   closeWindowForm();wasWindowRunning=true;toast('窗口操作已开始，可在操作记录中查看结果');await refresh();await loadProfiles();
  }catch(e){toast(e.message)}finally{renderWindowJob()}
 }
@@ -1004,6 +1033,7 @@ function syncDriverFields(){
  $('localFields').hidden=$('windowDriver').value!=='local_chrome';
 }
 $('windowDriver').onchange=syncDriverFields;
+$('windowPlatform').onchange=syncWindowPlatform;
 $('windowDriverFilter').onchange=()=>{windowPage=1;chosenWindows.clear();renderWindows()};
 async function checkProxyIp(w,button){
  const label=button.textContent;
@@ -1022,7 +1052,8 @@ function renderHotProfileOptions(preferred){
  const current=preferred!==undefined?preferred:(select.value||model?.settings?.hotspot_profile||'');
  select.replaceChildren(new Option('未设置（仅执行免登录热榜和微博接口）',''));
  for(const w of [...windows].sort((a,b)=>a.seq-b.seq)){
-  select.append(new Option(`#${w.seq} · ${w.name||'未命名窗口'}（${w.driver==='local_chrome'?'自建 Chrome':'比特浏览器'}）`,w.id));
+  const tag=w.window_platform==='collector'?' · 采集窗口':'';
+  select.append(new Option(`#${w.seq} · ${w.name||'未命名窗口'}（${w.driver==='local_chrome'?'自建 Chrome':'比特浏览器'}${tag}）`,w.id));
  }
  if(current&&![...select.options].some(option=>option.value===current)){
   select.append(new Option(`已设置的窗口（当前未找到）`,current));

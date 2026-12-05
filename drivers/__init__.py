@@ -1,6 +1,69 @@
 """浏览器驱动抽象层：统一比特浏览器与自建 Chrome 的窗口生命周期操作。"""
-from drivers.bitbrowser import BitBrowserDriver
-from drivers.local_chrome import LocalChromeDriver, is_local_id
+from urllib.parse import urlparse
+
+WINDOW_PLATFORMS = {
+    'x': {
+        'id': 'x',
+        'label': '推特网址',
+        'platform': 'https://x.com',
+        'platform_icon': 'x.com',
+        'url': 'https://x.com/home',
+        'allows_x_token': True,
+    },
+    'bilibili': {
+        'id': 'bilibili',
+        'label': '哔哩哔哩网址',
+        'platform': 'https://www.bilibili.com',
+        'platform_icon': 'bilibili.com',
+        'url': 'https://www.bilibili.com/',
+        'allows_x_token': False,
+    },
+    'weibo': {
+        'id': 'weibo',
+        'label': '微博网址',
+        'platform': 'https://weibo.com',
+        'platform_icon': 'weibo.com',
+        'url': 'https://weibo.com/',
+        'allows_x_token': False,
+    },
+    'collector': {
+        'id': 'collector',
+        'label': '采集窗口',
+        'platform': '',
+        'platform_icon': '',
+        'url': 'about:blank',
+        'bit_url': '',
+        'allows_x_token': False,
+    },
+}
+
+
+def get_window_platform(platform='x'):
+    key = 'x' if platform in (None, '') else platform
+    spec = WINDOW_PLATFORMS.get(key)
+    if not spec:
+        raise ValueError('窗口平台网址类型无效。')
+    return spec
+
+
+def infer_window_platform(url):
+    text = str(url or '').strip().lower()
+    if text == 'about:blank':
+        return 'collector'
+    if not text:
+        return ''
+    host = (urlparse(text).hostname or text).lower()
+    if 'bilibili.com' in host:
+        return 'bilibili'
+    if 'weibo.com' in host or 'weibo.cn' in host:
+        return 'weibo'
+    if 'x.com' in host or 'twitter.com' in host:
+        return 'x'
+    return ''
+
+
+from drivers.bitbrowser import BitBrowserDriver  # noqa: E402
+from drivers.local_chrome import LocalChromeDriver, is_local_id  # noqa: E402
 
 BIT = BitBrowserDriver()
 LOCAL = LocalChromeDriver()

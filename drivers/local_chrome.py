@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import store
+from drivers import get_window_platform, infer_window_platform
 from drivers.proxy_bridge import ProxyBridge
 
 PREFIX = 'lc_'
@@ -264,11 +265,12 @@ class LocalChromeDriver:
 
     def list_profiles(self):
         with store.connect() as db:
-            rows = db.execute('SELECT id,seq,name,remark,proxy,fingerprint FROM local_profiles ORDER BY seq').fetchall()
+            rows = db.execute('SELECT id,seq,name,remark,proxy,fingerprint,startup_url FROM local_profiles ORDER BY seq').fetchall()
         result = []
         for row in rows:
             proxy = json.loads(row['proxy']) if row['proxy'] else None
             fp = json.loads(row['fingerprint'])
+            startup_url = row['startup_url'] or ''
             result.append({
                 'id': row['id'], 'name': row['name'], 'seq': row['seq'],
                 'proxy_ip': proxy['host'] if proxy else '',
@@ -276,11 +278,14 @@ class LocalChromeDriver:
                 'remark': row['remark'] or '',
                 'driver': self.kind,
                 'fingerprint': fingerprint_summary(fp),
+                'startup_url': startup_url,
+                'window_platform': infer_window_platform(startup_url),
             })
         return result
 
     # ---------- 生命周期 ----------
-    def create(self, name, remark, proxy=None, language='zh-CN', timezone='', **_):
+    def create(self, name, remark, proxy=None, language='zh-CN', timezone='', platform='x', **_):
+        spec = get_window_platform(platform)
         fp = generate_fingerprint(language, timezone)
         pid = PREFIX + secrets.token_hex(8)
         now = time.time()
@@ -290,7 +295,7 @@ class LocalChromeDriver:
             db.execute('''INSERT INTO local_profiles(id,seq,name,remark,proxy,fingerprint,startup_url,created,updated)
                           VALUES(?,?,?,?,?,?,?,?,?)''',
                        (pid, seq, str(name)[:100], str(remark or '')[:2000], self._proxy_json(proxy),
-                        json.dumps(fp), 'https://x.com/home', now, now))
+                        json.dumps(fp), spec['url'], now, now))
         (self._base(pid) / 'user-data').mkdir(parents=True, exist_ok=True)
         return pid
 
