@@ -2,17 +2,53 @@
 <aside><div class="brand">▥ <span>比特发布台<small>BIT PUBLISHER</small></span></div><div class="nav-caption">工作空间</div><button class="nav" id="navHotspots">热点雷达<span class="nav-badge" id="hotspotBadge" hidden></span></button><button class="nav active" id="navTasks">发布工作台</button><button class="nav" id="manageWindows">窗口与环境</button><button class="nav" id="navSettings">策略与设置</button><div class="aside-note">本机运行<br>比特浏览器 Local API<br><span>127.0.0.1:54345</span><br>自建 Chrome · 本地代理桥</div></aside>
 <main><header><div><h1 id="pageTitle">发布工作台</h1><p id="pageDescription">选择发布平台，在队列中查看发布进度。</p></div><section class="connection"><span class="dot" id="dot"></span><div><strong id="connectionTitle">浏览器环境</strong><p id="connectionText">正在读取窗口列表…</p></div><button id="reloadProfiles">刷新窗口</button></section></header>
 <section id="hotspotsPage" hidden>
-<div class="hot-toolbar">
-  <div class="hot-tabs" id="hotCategoryTabs" role="tablist" aria-label="热点分类"></div>
-  <div class="hot-actions"><button type="button" id="hotRules">规则管理</button><button type="button" id="hotStop" hidden>停止采集</button><button type="button" class="primary" id="hotCollect">一键采集</button></div>
+<div class="hot-subnav">
+  <div class="subnav-tabs" role="tablist" aria-label="热点雷达子视图">
+    <button type="button" class="subnav-btn active" id="hotViewFeed">热点池</button>
+    <button type="button" class="subnav-btn" id="hotViewBenchmarks">找对标同行</button>
+    <button type="button" class="subnav-btn" id="hotViewExpand">拓词挖资源</button>
+  </div>
+  <div class="hot-actions"><button type="button" id="hotRules">规则管理</button><button type="button" id="hotCollectTrack" hidden>采当前赛道</button><button type="button" id="hotStop" hidden>停止采集</button><button type="button" class="primary" id="hotCollect">一键采集</button></div>
 </div>
 <p class="hot-job" id="hotJob" role="status"></p>
+<div id="hotFeedSection">
+<div class="hot-toolbar">
+  <div class="hot-tabs" id="hotCategoryTabs" role="tablist" aria-label="热点分类"></div>
+</div>
 <section class="panel">
-  <div class="toolbar"><input type="search" id="hotSearch" placeholder="搜索标题、正文、作者或资源备注" aria-label="搜索热点"><select id="hotPlatform" aria-label="筛选平台"><option value="all">全部平台</option><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="weibo">微博</option><option value="bilibili">B 站</option></select><select id="hotStatus" aria-label="筛选状态"><option value="active">待处理（新发现 / 找资源 / 就绪）</option><option value="all">全部状态</option><option value="new">新发现</option><option value="collecting">找资源中</option><option value="ready">素材就绪</option><option value="published">已发布</option><option value="ignored">已忽略</option></select><select id="hotSort" aria-label="排序"><option value="time">按采集时间</option><option value="hot">按热度 / 共振</option><option value="likes">按点赞数</option></select><label class="inline-check"><input type="checkbox" id="hotVideoOnly"> 仅看含视频</label><span id="hotCount"></span></div>
+  <div class="toolbar"><input type="search" id="hotSearch" placeholder="搜索标题、正文、作者或资源备注" aria-label="搜索热点"><select id="hotPlatform" aria-label="筛选平台"><option value="all">全部平台</option><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="weibo">微博</option><option value="bilibili">B 站</option></select><select id="hotStatus" aria-label="筛选状态"><option value="active">待处理（新发现 / 找资源 / 就绪）</option><option value="all">全部状态</option><option value="new">新发现</option><option value="collecting">找资源中</option><option value="ready">素材就绪</option><option value="published">已发布</option><option value="ignored">已忽略</option></select><select id="hotSort" aria-label="排序"><option value="time">按采集时间</option><option value="resource">按资源潜力</option><option value="hot">按热度 / 共振</option><option value="likes">按点赞数</option></select><label class="inline-check"><input type="checkbox" id="hotVideoOnly"> 仅看含视频</label><label class="inline-check"><input type="checkbox" id="hotSignalOnly"> 仅看资源信号</label><span id="hotCount"></span></div>
   <div class="bulk-bar"><label><input type="checkbox" id="hotAll"> 全选筛选结果</label><strong id="hotSelection">已选 0 项</strong><button type="button" data-hot-status="collecting">找资源中</button><button type="button" data-hot-status="ready">素材就绪</button><button type="button" data-hot-status="published">已发布</button><button type="button" data-hot-status="ignored">忽略</button><button type="button" id="hotDelete" class="danger">删除</button><span class="bulk-sep"></span><button type="button" id="hotToX">带入 X 批量文案</button><button type="button" id="hotToBili">带入 B 站标题</button></div>
   <div class="table-wrap"><table class="hot-table"><thead><tr><th></th><th>来源</th><th>热点内容</th><th>分类</th><th>热度指标</th><th>状态</th><th>资源备注（网盘链接 / 素材路径）</th></tr></thead><tbody id="hotRows"></tbody></table></div>
   <div id="hotEmpty" class="empty-block"><h3>暂无热点</h3><p>点击「一键采集」抓取免登录热榜，或在「规则管理」中添加关键词与对标博主。</p></div>
 </section>
+</div>
+<div id="hotBenchmarksSection" hidden>
+<section class="panel">
+  <div class="panel-head"><div><h2>从热点池自动发现对标同行</h2><p>按作者聚合已采集的爆款内容，识别高频稳定产出或垂直资源同行，支持一键加入对标博主监控。</p></div><button type="button" id="benchRefresh">重新聚合</button></div>
+  <div class="toolbar"><select id="benchPlatform" aria-label="同行平台筛选"><option value="all">全部平台</option><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="bilibili">B 站</option><option value="weibo">微博</option></select><select id="benchCategory" aria-label="同行赛道筛选"><option value="all">全部赛道</option></select><span id="benchCount"></span></div>
+  <div id="benchList" class="bench-list"></div>
+  <div id="benchEmpty" class="empty-block" hidden><h3>暂无可推荐的对标同行</h3><p>先在「规则管理」导入赛道关键词并采集几轮，系统会自动聚合高频高赞同行账号。</p></div>
+</section>
+</div>
+<div id="hotExpandSection" hidden>
+<section class="panel expand-panel">
+  <div class="panel-head"><div><h2>下拉联想拓词 · 挖掘最新资源名与长尾词</h2><p>读取平台搜索框下拉联想词，第一时间发现正在起量的剧名、瓜名与未删减长尾资源词。</p></div></div>
+  <form id="expandForm" class="expand-form">
+    <input id="expandSeed" maxlength="40" required placeholder="输入种子词，例如：漫剧、海外版漫剧、无雾、吃瓜、抓三">
+    <select id="expandMode" aria-label="拓词模式"><option value="resource">资源后缀裂变（快且准）</option><option value="az">字母 A–Z 裂变</option></select>
+    <label class="inline-check"><input type="checkbox" id="expPlatDouyin" checked> 抖音</label>
+    <label class="inline-check"><input type="checkbox" id="expPlatWeb" checked> 全网(百度/必应)</label>
+    <label class="inline-check"><input type="checkbox" id="expPlatBili" checked> B 站</label>
+    <label class="inline-check"><input type="checkbox" id="expPlatWeibo" checked> 微博</label>
+    <button type="submit" class="primary" id="expandSubmit">开始拓词</button>
+  </form>
+  <div class="seed-chips"><span>快捷种子词：</span><button type="button" data-seed="漫剧">漫剧</button><button type="button" data-seed="海外版漫剧">海外版漫剧</button><button type="button" data-seed="无雾漫剧">无雾漫剧</button><button type="button" data-seed="吃瓜">吃瓜</button><button type="button" data-seed="抓小三">抓小三</button><button type="button" data-seed="未删减">未删减</button></div>
+  <p id="expandStatus" class="expand-status" role="status"></p>
+  <div class="bulk-bar"><label><input type="checkbox" id="expandAll"> 全选结果</label><strong id="expandSelection">已选 0 词</strong><label class="inline-field">加入平台<select id="expandRulePlatform"><option value="x">X / Twitter</option><option value="douyin">抖音</option><option value="bilibili">B 站</option><option value="weibo">微博</option></select></label><label class="inline-field">归属赛道<input id="expandRuleCategory" list="ruleCategories" maxlength="20" value="漫剧"></label><button type="button" class="primary" id="expandAddRules" disabled>一键加为采集规则</button></div>
+  <div class="table-wrap"><table class="expand-table"><thead><tr><th></th><th>联想长尾词</th><th>来源平台</th><th>信号</th><th>快捷找资源</th></tr></thead><tbody id="expandRows"></tbody></table></div>
+  <div id="expandEmpty" class="empty-block"><h3>输入种子词开始拓词</h3><p>点击上方快捷种子词，或输入你想深挖的题材词。</p></div>
+</section>
+</div>
 </section>
 <div id="tasksPage">
 <section class="platforms" aria-label="选择发布平台">
@@ -190,9 +226,16 @@
 <label class="inline-check"><input type="checkbox" id="ruleVideoOnly" checked> 只要视频</label>
 <label class="inline-field">排序<select id="ruleSort"><option value="top">综合热门</option><option value="latest">最新发布</option></select></label>
 <label class="inline-field">时间<select id="ruleDays"><option value="0">不限</option><option value="1">近 24 小时</option><option value="3">近 3 天</option><option value="7">近 7 天</option></select></label>
+<label class="inline-field">目标条数<select id="ruleMaxItems"><option value="15">15 条</option><option value="30" selected>30 条</option><option value="50">50 条</option><option value="80">80 条</option></select></label>
+<label class="inline-field" id="ruleDurationField" hidden>时长<select id="ruleDuration"><option value="">不限</option><option value="under_1m">1 分钟以下</option><option value="1m_5m">1–5 分钟</option><option value="over_5m">5 分钟以上</option></select></label>
 <label class="inline-field" id="ruleLangField">语言<select id="ruleLang"><option value="zh">仅中文</option><option value="">全部</option><option value="en">English</option><option value="ja">日本語</option></select></label>
 </div>
 </form>
 <p id="ruleStatus" role="status"></p>
-<div class="table-wrap"><table class="rule-table"><thead><tr><th>平台</th><th>类型</th><th>目标</th><th>分类</th><th>条件</th><th>启用</th><th>最近结果</th><th></th></tr></thead><tbody id="hotRuleRows"></tbody></table></div>
+<div class="table-wrap"><table class="rule-table"><thead><tr><th>平台</th><th>类型</th><th>目标</th><th>分类</th><th>条件</th><th>启用</th><th>最近结果</th><th>操作</th></tr></thead><tbody id="hotRuleRows"></tbody></table></div>
+</dialog><dialog id="hotCommentsDialog">
+<div class="dialog-head"><h2>评论区资源需求核实</h2><button type="button" id="hotCommentsClose" aria-label="关闭">×</button></div>
+<p id="hotCommentsTitle" class="summary"></p>
+<div class="comments-bar"><strong id="hotCommentsSummary"></strong><button type="button" id="hotCommentsRefresh">重新抓取</button></div>
+<div id="hotCommentsList" class="comments-list"></div>
 </dialog><div id="toast" role="status" aria-live="polite"></div></body></html>

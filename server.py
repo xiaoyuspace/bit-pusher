@@ -17,7 +17,7 @@ import window_manager as wm
 import window_sync
 from worker import profiles, publisher
 
-VERSION = '2026-12-03-four-zones'
+VERSION = '2026-12-07-radar-pro'
 PORT = 8766
 TOKEN = secrets.token_urlsafe(32)
 PICKER_LOCK = Lock()
@@ -68,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
-        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -154,6 +154,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/hotspots/rules/delete':
                 hotspot.delete_rule(body.get('id'))
                 return self.send({'ok': True, 'rules': hotspot.list_rules()})
+            if self.path == '/api/hotspots/benchmarks':
+                return self.send(hotspot.benchmarks(body.get('platform') or 'all', body.get('category') or 'all'))
+            if self.path == '/api/hotspots/expand':
+                return self.send(hotspot.expand_keywords(body.get('seed'), body.get('platforms'), body.get('mode') or 'resource'))
+            if self.path == '/api/hotspots/comments':
+                return self.send(hotspot.inspect_comments(body.get('id')))
             if self.path == '/api/windows/credentials/export':
                 return self.send({'records': wm.export_credentials()})
             if self.path == '/api/windows/credentials/import':

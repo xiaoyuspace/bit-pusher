@@ -46,10 +46,12 @@ def init():
           UNIQUE(platform,mode,target));
         CREATE TABLE IF NOT EXISTS hotspots(id INTEGER PRIMARY KEY AUTOINCREMENT,platform TEXT NOT NULL,source TEXT NOT NULL,
           external_id TEXT NOT NULL,category TEXT NOT NULL DEFAULT '其他',matched TEXT NOT NULL DEFAULT '',
-          author TEXT NOT NULL DEFAULT '',title TEXT NOT NULL DEFAULT '',content TEXT NOT NULL DEFAULT '',
+          author TEXT NOT NULL DEFAULT '',author_url TEXT NOT NULL DEFAULT '',cover_url TEXT NOT NULL DEFAULT '',
+          duration TEXT NOT NULL DEFAULT '',title TEXT NOT NULL DEFAULT '',content TEXT NOT NULL DEFAULT '',
           url TEXT NOT NULL DEFAULT '',likes INTEGER NOT NULL DEFAULT 0,comments INTEGER NOT NULL DEFAULT 0,
-          shares INTEGER NOT NULL DEFAULT 0,views INTEGER NOT NULL DEFAULT 0,heat INTEGER NOT NULL DEFAULT 0,
-          hot_rank INTEGER NOT NULL DEFAULT 0,has_video INTEGER NOT NULL DEFAULT 0,published_at TEXT NOT NULL DEFAULT '',
+          shares INTEGER NOT NULL DEFAULT 0,collects INTEGER NOT NULL DEFAULT 0,views INTEGER NOT NULL DEFAULT 0,
+          heat INTEGER NOT NULL DEFAULT 0,hot_rank INTEGER NOT NULL DEFAULT 0,has_video INTEGER NOT NULL DEFAULT 0,
+          published_at TEXT NOT NULL DEFAULT '',signals TEXT NOT NULL DEFAULT '[]',comment_insight TEXT NOT NULL DEFAULT '',
           first_seen REAL,last_seen REAL,status TEXT NOT NULL DEFAULT 'new',resource_note TEXT NOT NULL DEFAULT '',
           UNIQUE(platform,external_id));
         ''')
@@ -63,6 +65,17 @@ def init():
         rule_columns = {r['name'] for r in db.execute('PRAGMA table_info(hotspot_rules)')}
         if 'options' not in rule_columns:
             db.execute("ALTER TABLE hotspot_rules ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
+        hot_columns = {r['name'] for r in db.execute('PRAGMA table_info(hotspots)')}
+        for col, ddl in (
+            ('author_url', "TEXT NOT NULL DEFAULT ''"),
+            ('cover_url', "TEXT NOT NULL DEFAULT ''"),
+            ('duration', "TEXT NOT NULL DEFAULT ''"),
+            ('collects', 'INTEGER NOT NULL DEFAULT 0'),
+            ('signals', "TEXT NOT NULL DEFAULT '[]'"),
+            ('comment_insight', "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col not in hot_columns:
+                db.execute(f'ALTER TABLE hotspots ADD COLUMN {col} {ddl}')
         db.execute("UPDATE tasks SET state='unknown',message='服务在提交期间中断；请核实账号时间线，禁止自动重试。' WHERE state='submitting'")
         db.execute("UPDATE tasks SET state='failed',message='服务中断，任务未提交。检查后可重新排队。' WHERE state IN ('preparing','uploading')")
         db.execute("UPDATE tasks SET state='draft',message='服务重启后已恢复草稿，请重新选择执行。' WHERE state='queued'")

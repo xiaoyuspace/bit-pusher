@@ -458,6 +458,120 @@ def test_window_platforms():
     ok('新建窗口平台网址选择与仅推特允许 X token 校验')
 
 
+def test_radar_pro():
+    from hotspot import discovery
+
+    # 1. 抖音 document_start 拦截脚本 JS 语法检查
+    dy_script = store.DATA / 'dy_hook_check.js'
+    dy_script.write_text(browser_collect.DOUYIN_INIT_SCRIPT, encoding='utf-8')
+    if shutil.which('node'):
+        res = subprocess.run(['node', '--check', str(dy_script)], capture_output=True, text=True)
+        assert res.returncode == 0, '抖音拦截脚本语法错误：' + res.stderr
+
+    # 2. 资源需求信号打标 + 评论需求分析
+    sigs = discovery.detect_resource_signals('海外版漫剧无雾未删减全集，夸克网盘评论区自取', collects=350, likes=500)
+    assert '完整/未删减' in sigs and '全集/合集' in sigs and '网盘/引流' in sigs and '高收藏' in sigs
+    insight = discovery.analyze_comments([
+        {'author': 'u1', 'content': '求资源！完整版在哪看', 'likes': 88},
+        {'author': 'u2', 'content': '叫什么剧名，求指路网盘', 'likes': 45},
+        {'author': 'u3', 'content': '无雾未删减发我一下谢谢', 'likes': 32},
+        {'author': 'u4', 'content': '蹲一个链接踢我', 'likes': 20},
+        {'author': 'u5', 'content': '哈哈太好看了', 'likes': 10},
+        {'author': 'u6', 'content': '哪里看全集？', 'likes': 19},
+    ])
+    assert insight['level'] == '强需求' and insight['demand_count'] == 5 and insight['total'] == 6
+
+    # 3. 联想词与评论解析函数
+    assert sources.parse_bilibili_suggest({'result': {'tag': [{'value': '漫剧全集'}, {'value': '海外版漫剧'}]}}) == ['漫剧全集', '海外版漫剧']
+    assert sources.parse_weibo_suggest({'data': {'querys': [{'key': '吃瓜实锤'}]}}) == ['吃瓜实锤']
+    assert sources.parse_douyin_suggest({'sug_list': [{'content': '无雾漫剧推荐'}]}) == ['无雾漫剧推荐']
+    b_comments = sources.parse_bilibili_comments({'code': 0, 'data': {'replies': [
+        {'rpid': 1, 'like': 20, 'member': {'uname': '小王'}, 'content': {'message': '求完整版在哪看'}},
+    ]}})
+    assert len(b_comments) == 1 and b_comments[0]['likes'] == 20
+    w_comments = sources.parse_weibo_comments({'ok': 1, 'data': {'data': [
+        {'id': '99', 'like_count': 12, 'user': {'screen_name': '吃瓜群众'}, 'text': '求原视频<br/>链接'},
+    ]}})
+    assert len(w_comments) == 1 and '原视频' in w_comments[0]['content']
+
+    # 4. 抖音三通道合并（API > hook > DOM）与 X/抖音富字段提取
+    dy_merged = browser_collect._merge_douyin_sources(
+        [sources.make_item(platform='douyin', source='keyword', external_id='7401', title='T1', likes=100, collects=40)],
+        [sources.make_item(platform='douyin', source='keyword', external_id='7401', title='T1',
+                           author='大V', author_url='https://www.douyin.com/user/MS4wLjABAAAA1234567890',
+                           cover_url='https://p3.douyinpic.com/a.jpg', duration='1:25', likes=120)],
+        [sources.make_item(platform='douyin', source='keyword', external_id='7402', title='T2', likes=50)],
+    )
+    assert len(dy_merged) == 2 and dy_merged[0]['author_url'].endswith('MS4wLjABAAAA1234567890')
+    assert dy_merged[0]['cover_url'] and dy_merged[0]['duration'] == '1:25' and dy_merged[0]['likes'] == 120
+
+    # 5. 对标同行自动发现 + 拓词 HTTP 接口 + 单条评论接口 + 规则新选项
+    hotspot.save_items([
+        sources.make_item(platform='x', source='keyword', external_id='9001', category='漫剧',
+                          author='@MangaBoss', author_url='https://x.com/MangaBoss',
+                          cover_url='https://pbs.twimg.com/media/a.jpg', duration='0:45',
+                          title='海外版漫剧无雾未删减全集', content='夸克网盘自取',
+                          url='https://x.com/MangaBoss/status/9001', likes=600, collects=240, has_video=True),
+        sources.make_item(platform='x', source='keyword', external_id='9002', category='漫剧',
+                          author='@MangaBoss', author_url='https://x.com/MangaBoss',
+                          title='新漫剧合集更新', content='完整版链接',
+                          url='https://x.com/MangaBoss/status/9002', likes=420, collects=180, has_video=True),
+    ])
+    _, state = invoke('GET', '/api/state')
+    token = state['token']
+    status, data = invoke('POST', '/api/hotspots/benchmarks', {'platform': 'x', 'category': '漫剧'}, token)
+    assert status == 200 and data['items'] and data['items'][0]['monitor_target'] == '@MangaBoss'
+    assert data['items'][0]['count'] == 2 and data['items'][0]['avg_collects'] == 210
+
+    # 模拟免登录拓词接口，验证 /api/hotspots/expand
+    orig_b, orig_w, orig_d = sources.fetch_bilibili_suggest, sources.fetch_weibo_suggest, sources.fetch_douyin_suggest
+    sources.fetch_bilibili_suggest = lambda q, proxy='': ['漫剧全集推荐', '海外版漫剧未删减']
+    sources.fetch_weibo_suggest = lambda q, proxy='': ['漫剧全集推荐', '漫剧吃瓜']
+    sources.fetch_douyin_suggest = lambda q, proxy='': ['漫剧无雾完整版']
+    try:
+        status, exp = invoke('POST', '/api/hotspots/expand', {'seed': '漫剧', 'platforms': ['bilibili', 'weibo', 'douyin'], 'mode': 'resource'}, token)
+        assert status == 200 and exp['total'] >= 3
+        assert exp['items'][0]['word'] == '漫剧全集推荐' and len(exp['items'][0]['platforms']) == 2
+    finally:
+        sources.fetch_bilibili_suggest, sources.fetch_weibo_suggest, sources.fetch_douyin_suggest = orig_b, orig_w, orig_d
+
+    # 验证单条 B 站评论需求分析持久化
+    hotspot.save_items([
+        sources.make_item(platform='bilibili', source='keyword', external_id='bv:BV1test123456', category='漫剧',
+                          author='UP1', author_url='https://space.bilibili.com/12345',
+                          title='漫剧合集', url='https://www.bilibili.com/video/BV1test123456', likes=300, has_video=True),
+    ])
+    b_item = [i for i in hotspot.list_items() if i['external_id'] == 'bv:BV1test123456'][0]
+    orig_bc = sources.fetch_bilibili_comments
+    sources.fetch_bilibili_comments = lambda url, proxy='', limit=25: [
+        {'author': 'a', 'content': '求资源完整版在哪看', 'likes': 50},
+        {'author': 'b', 'content': '求网盘链接谢谢', 'likes': 30},
+    ]
+    try:
+        status, cres = invoke('POST', '/api/hotspots/comments', {'id': b_item['id']}, token)
+        assert status == 200 and cres['insight']['demand_count'] == 2
+        reloaded = [i for i in hotspot.list_items() if i['id'] == b_item['id']][0]
+        assert reloaded['comment_insight']['demand_count'] == 2
+    finally:
+        sources.fetch_bilibili_comments = orig_bc
+
+    # 规则 max_items / duration 校验与单条规则试采
+    status, saved = invoke('POST', '/api/hotspots/rules/save', {
+        'platform': 'douyin', 'mode': 'keyword', 'target': '无雾漫剧测试', 'category': '无雾未删减漫剧',
+        'min_likes': 50, 'enabled': True,
+        'options': {'video_only': True, 'sort': 'top', 'days': 7, 'max_items': 50, 'duration': '1m_5m', 'lang': ''},
+    }, token)
+    assert status == 200 and saved['rules'][-1]['options']['max_items'] == 50 and saved['rules'][-1]['options']['duration'] == '1m_5m'
+    test_rid = saved['id']
+    status, c_res = invoke('POST', '/api/hotspots/collect', {'scope': {'rule_id': test_rid}}, token)
+    assert status == 200
+    deadline = time.time() + 10
+    while hotspot.job['running'] and time.time() < deadline:
+        time.sleep(0.05)
+    invoke('POST', '/api/hotspots/rules/delete', {'id': test_rid}, token)
+    ok('热点雷达升级（信号打标、评论需求、对标同行、下拉拓词、单条试采）')
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -473,6 +587,7 @@ def main():
         test_hotspot_store_and_job()
         test_http_routes(pid)
         test_window_platforms()
+        test_radar_pro()
         assert humanize.get_pace('fast').queue_cooldown == (10.0, 25.0)
         assert [p['id'] for p in platforms.list_platforms()] == ['x', 'bilibili', 'weibo']
     print(f'ALL_TESTS_PASSED ({len(PASSED)} groups)')

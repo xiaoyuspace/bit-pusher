@@ -45,17 +45,42 @@ PROFILES = {'profiles': [
 ], 'drivers': {'bit_online': False, 'bit_error': '', 'bit_count': 0, 'local_count': 2}}
 HOTSPOTS = {'items': [
     {'id': 1, 'platform': 'weibo', 'source': 'hotlist', 'external_id': 'hot:a', 'category': '吃瓜', 'matched': '官宣',
-     'author': '微博文娱', 'title': '某明星官宣', 'content': '', 'url': 'https://s.weibo.com/', 'likes': 0, 'comments': 0,
-     'shares': 0, 'views': 0, 'heat': 123456, 'hot_rank': 1, 'has_video': False, 'published_at': '',
+     'author': '微博文娱', 'author_url': '', 'cover_url': '', 'duration': '',
+     'title': '某明星官宣', 'content': '', 'url': 'https://s.weibo.com/', 'likes': 0, 'comments': 0,
+     'shares': 0, 'collects': 0, 'views': 0, 'heat': 123456, 'hot_rank': 1, 'has_video': False, 'published_at': '',
+     'signals': ['吃瓜/现场'], 'comment_insight': None,
      'first_seen': now, 'last_seen': now, 'status': 'new', 'resource_note': '', 'cross_platforms': ['douyin']},
-    {'id': 2, 'platform': 'bilibili', 'source': 'hotlist', 'external_id': 'bv:74', 'category': '海外版漫剧', 'matched': '海外版漫剧',
-     'author': '漫剧UP', 'title': '海外版漫剧合集', 'content': '漫剧合集\n第二行', 'url': 'https://www.bilibili.com/video/BV1',
-     'likes': 8800, 'comments': 12, 'shares': 3, 'views': 99999, 'heat': 99999, 'hot_rank': 1, 'has_video': True,
-     'published_at': '2026-12-03 10:00', 'first_seen': now, 'last_seen': now, 'status': 'ready',
+    {'id': 2, 'platform': 'bilibili', 'source': 'keyword', 'external_id': 'bv:74', 'category': '海外版漫剧', 'matched': '海外版漫剧',
+     'author': '漫剧UP', 'author_url': 'https://space.bilibili.com/12345', 'cover_url': '', 'duration': '2:35',
+     'title': '海外版漫剧无雾未删减全集', 'content': '漫剧合集\n第二行', 'url': 'https://www.bilibili.com/video/BV1',
+     'likes': 8800, 'comments': 12, 'shares': 3, 'collects': 650, 'views': 99999, 'heat': 99999, 'hot_rank': 1, 'has_video': True,
+     'published_at': '2026-12-03 10:00', 'signals': ['完整/未删减', '全集/合集', '高收藏'], 'comment_insight': None,
+     'first_seen': now, 'last_seen': now, 'status': 'ready',
      'resource_note': 'https://pan.example.com/s/x', 'cross_platforms': []},
 ], 'rules': [{'id': 'a' * 32, 'platform': 'x', 'mode': 'keyword', 'target': '海外版漫剧', 'category': '海外版漫剧',
-              'min_likes': 20, 'enabled': True, 'options': {'video_only': True, 'sort': 'top', 'days': 7, 'lang': 'zh'},
+              'min_likes': 20, 'enabled': True, 'options': {'video_only': True, 'sort': 'top', 'days': 7, 'lang': 'zh', 'max_items': 30, 'duration': ''},
               'last_run': now, 'last_result': '免登录·获取 10 条'}], 'job': STATE['hotspot_job']}
+
+BENCHMARKS = {'items': [{
+    'platform': 'x', 'author': '@MangaBoss', 'author_url': 'https://x.com/MangaBoss', 'category': '海外版漫剧',
+    'count': 3, 'max_likes': 1200, 'avg_likes': 600, 'avg_collects': 180, 'signal_hits': 2,
+    'tag': '多篇稳定', 'reason': '命中 3 条内容，均赞 600。', 'monitor_target': '@MangaBoss', 'already_monitored': False,
+    'top_items': [{'id': 2, 'title': '海外版漫剧合集', 'url': 'https://x.com/MangaBoss/status/1', 'likes': 1200, 'collects': 200}],
+}]}
+EXPAND = {
+    'seed': '漫剧', 'mode': 'resource', 'total': 2,
+    'stats': {'bilibili': {'found': 2, 'via': 'nologin'}, 'weibo': {'found': 1, 'via': 'nologin'}, 'douyin': {'found': 1, 'via': 'nologin'}},
+    'items': [
+        {'word': '海外版漫剧无雾全集', 'platforms': ['bilibili', 'douyin'], 'hits': 3, 'signals': ['完整/未删减', '全集/合集'], 'in_rules': []},
+        {'word': '漫剧合集推荐', 'platforms': ['weibo'], 'hits': 1, 'signals': ['全集/合集'], 'in_rules': []},
+    ],
+}
+COMMENTS = {
+    'id': 2, 'title': '海外版漫剧无雾未删减全集', 'platform': 'bilibili', 'url': 'https://www.bilibili.com/video/BV1',
+    'insight': {'total': 2, 'demand_count': 2, 'ratio': 100, 'level': '强需求', 'via': '免登录接口',
+                'summary': '强需求 · 2/2 条热评在找资源（100%）',
+                'samples': [{'author': '观众A', 'content': '求资源完整版在哪看', 'likes': 66, 'is_demand': True, 'matched': ['求资源', '完整版', '在哪看']}]},
+}
 
 MOCKS = {'/api/state': STATE, '/api/profiles': PROFILES, '/api/hotspots': HOTSPOTS}
 posts = []
@@ -76,8 +101,15 @@ def handle(route):
             post_payloads.append((path, request.post_data_json))
         except Exception:
             post_payloads.append((path, None))
-        data = {'ok': True, 'settings': SETTINGS, 'rules': HOTSPOTS['rules'], 'path': r'C:\chrome.exe',
-                'changed': 1, 'added': 18, 'skipped': 0}
+        if path == '/api/hotspots/benchmarks':
+            data = BENCHMARKS
+        elif path == '/api/hotspots/expand':
+            data = EXPAND
+        elif path == '/api/hotspots/comments':
+            data = COMMENTS
+        else:
+            data = {'ok': True, 'settings': SETTINGS, 'rules': HOTSPOTS['rules'], 'path': r'C:\chrome.exe',
+                    'changed': 1, 'added': 18, 'skipped': 0}
     return route.fulfill(body=json.dumps(data or {}, ensure_ascii=False), content_type='application/json')
 
 
@@ -110,23 +142,69 @@ def main():
         assert page.locator('#hotRows tr').count() == 1, '仅看含视频应筛出 1 条'
         page.uncheck('#hotVideoOnly')
         assert page.locator('#hotRows tr').count() == 2
+        page.check('#hotSignalOnly')
+        assert page.locator('#hotRows tr').count() == 2
+        page.uncheck('#hotSignalOnly')
+        page.select_option('#hotSort', 'resource')
+        assert '完整/未删减' in page.inner_text('#hotRows') and '藏 650' in page.inner_text('#hotRows')
+
+        # 单条「查评论需求」弹窗
+        page.get_by_role('button', name='查评论需求').first.click()
+        page.wait_for_timeout(400)
+        assert page.is_visible('#hotCommentsDialog') and '强需求' in page.inner_text('#hotCommentsSummary')
+        page.click('#hotCommentsClose')
+        assert not page.is_visible('#hotCommentsDialog')
+
+        # 切换到「找对标同行」视图并一键加监控
+        page.click('#hotViewBenchmarks')
+        page.wait_for_timeout(400)
+        assert page.is_visible('#hotBenchmarksSection') and '@MangaBoss' in page.inner_text('#benchList')
+        page.get_by_role('button', name='＋加入对标监控').first.click()
+        page.wait_for_timeout(300)
+        assert '/api/hotspots/rules/save' in posts
+
+        # 切换到「拓词挖资源」视图，点击快捷种子词并勾选一键加规则
+        page.click('#hotViewExpand')
+        page.wait_for_timeout(300)
+        assert page.is_visible('#hotExpandSection')
+        page.click('[data-seed="漫剧"]')
+        page.wait_for_timeout(400)
+        assert '/api/hotspots/expand' in posts and page.locator('#expandRows tr').count() == 2
+        page.check('#expandAll')
+        assert page.is_enabled('#expandAddRules')
+        page.click('#expandAddRules')
+        page.wait_for_timeout(400)
+
+        # 切回热点池，测试单赛道采按钮与规则弹窗内抖音时长/试采按钮
+        page.click('#hotViewFeed')
+        page.locator('#hotCategoryTabs button').nth(1).click()
+        assert page.is_visible('#hotCollectTrack')
+        page.click('#hotCollectTrack')
+        page.wait_for_timeout(300)
+        page.locator('#hotCategoryTabs button').first.click()
+
         page.click('#hotRules')
         assert page.is_visible('#hotRulesDialog')
         assert page.locator('#hotRuleRows tr').count() == 1
         assert page.is_visible('#ruleLangField')
+        page.select_option('#rulePlatform', 'douyin')
+        assert page.is_visible('#ruleDurationField')
         page.select_option('#rulePlatform', 'bilibili')
-        assert not page.is_visible('#ruleLangField')
+        assert not page.is_visible('#ruleLangField') and not page.is_visible('#ruleDurationField')
         page.select_option('#rulePlatform', 'x')
         page.select_option('#ruleMode', 'list')
         page.click('[data-preset-pack="all"]')
         page.wait_for_timeout(300)
         assert '/api/hotspots/rules/presets' in posts and '已导入 18 条' in page.inner_text('#ruleStatus')
-        page.click('#hotRulesClose')
+        page.get_by_role('button', name='试采').first.click()
+        page.wait_for_timeout(300)
+        assert any(p == '/api/hotspots/collect' and (b or {}).get('scope', {}).get('rule_id') for p, b in post_payloads)
+        assert not page.is_visible('#hotRulesDialog')
         page.locator('#hotRows input[type=checkbox]').first.check()
         page.click('[data-hot-status="collecting"]')
         page.wait_for_timeout(300)
         assert '/api/hotspots/update' in posts
-        print('PASS 热点雷达：五赛道分类、视频筛选、跨平台共振、预设包导入、X 列表与批量标记')
+        print('PASS 热点雷达：三视图（热点池/找对标/拓词）、评论需求弹窗、单赛道与单规则试采、资源信号筛选')
 
         page.locator('#hotRows input[type=checkbox]').first.check()
         page.click('#hotToX')

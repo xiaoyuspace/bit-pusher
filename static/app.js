@@ -1107,10 +1107,12 @@ $('settingsCredentialTransfer').onclick=()=>$('openCredentialTransfer').click();
 
 /* ---------- 热点雷达 ---------- */
 let hotItems=[],hotRules=[],hotSelected=new Set(),hotCategory='all',pendingBiliTitles=[],hotLastFinished=null,hotLoading=false;
+let hotSubView='feed',benchItems=[],expandItems=[],expandSelected=new Set(),activeCommentItem=null;
 const hotStatusLabels={new:'新发现',collecting:'找资源中',ready:'素材就绪',published:'已发布',ignored:'已忽略'};
-const hotPlatformLabels={x:'X',douyin:'抖音',weibo:'微博',bilibili:'B站'};
+const hotPlatformLabels={x:'X',douyin:'抖音',weibo:'微博',bilibili:'B站',web:'全网'};
 const hotSourceLabels={hotlist:'免登录热榜',keyword:'关键词',account:'对标博主',list:'X 列表'};
 const hotModeLabels={keyword:'关键词',account:'对标博主',list:'X 列表'};
+const ruleDurationLabels={'':'不限',under_1m:'1分钟内','1m_5m':'1-5分钟',over_5m:'5分钟以上'};
 function fmtNum(value){
  const n=Number(value)||0;
  if(n>=1e8)return (n/1e8).toFixed(1)+'亿';
@@ -1120,6 +1122,24 @@ function fmtNum(value){
 function fmtTime(ts){
  return ts?new Date(ts*1000).toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
 }
+function setHotSubView(name){
+ hotSubView=name;
+ $('hotFeedSection').hidden=name!=='feed';
+ $('hotBenchmarksSection').hidden=name!=='benchmarks';
+ $('hotExpandSection').hidden=name!=='expand';
+ $('hotViewFeed').classList.toggle('active',name==='feed');
+ $('hotViewBenchmarks').classList.toggle('active',name==='benchmarks');
+ $('hotViewExpand').classList.toggle('active',name==='expand');
+ if(name==='benchmarks')loadBenchmarks();
+ if(name==='expand'){
+  const cats=hotCategories();
+  if(cats.length&&!$('expandRuleCategory').value)$('expandRuleCategory').value=cats[0];
+ }
+}
+$('hotViewFeed').onclick=()=>setHotSubView('feed');
+$('hotViewBenchmarks').onclick=()=>setHotSubView('benchmarks');
+$('hotViewExpand').onclick=()=>setHotSubView('expand');
+
 async function loadHotspots(){
  if(hotLoading)return;
  hotLoading=true;
@@ -1131,6 +1151,7 @@ async function loadHotspots(){
   hotRules=data.rules;
   renderHotspots();
   renderHotRules();
+  if(hotSubView==='benchmarks')loadBenchmarks();
  }catch(error){toast(error.message)}
  finally{hotLoading=false}
 }
@@ -1145,19 +1166,28 @@ function hotMatches(item,ignoreCategory){
  if(!['active','all'].includes(status)&&item.status!==status)return false;
  if($('hotPlatform').value!=='all'&&item.platform!==$('hotPlatform').value)return false;
  if($('hotVideoOnly').checked&&!item.has_video)return false;
+ if($('hotSignalOnly').checked&&!(item.signals?.length||item.comment_insight?.demand_count>0))return false;
  if(!ignoreCategory&&hotCategory!=='all'&&item.category!==hotCategory)return false;
  const query=$('hotSearch').value.trim().toLowerCase();
- return !query||[item.title,item.content,item.author,item.resource_note,item.matched].join(' ').toLowerCase().includes(query);
+ return !query||[item.title,item.content,item.author,item.resource_note,item.matched,...(item.signals||[])].join(' ').toLowerCase().includes(query);
 }
 function hotScore(item){
- const base=item.source==='hotlist'?(item.heat||0):(item.likes+item.comments*2+item.shares*3+Math.floor((item.views||0)/100));
+ const base=item.source==='hotlist'?(item.heat||0):(item.likes+item.comments*2+(item.collects||0)*2+item.shares*3+Math.floor((item.views||0)/100));
  const boost=(item.cross_platforms?.length||0)*500000;
  return base+boost;
+}
+function resourceScore(item){
+ const sig=(item.signals?.length||0)*20000;
+ const demand=(item.comment_insight?.demand_count||0)*15000;
+ const cross=(item.cross_platforms?.length||0)*40000;
+ const engage=(item.collects||0)*6+(item.shares||0)*4+(item.likes||0)+(item.has_video?5000:0);
+ return sig+demand+cross+engage;
 }
 function filteredHot(){
  const list=hotItems.filter(item=>hotMatches(item,false));
  const sort=$('hotSort').value;
- if(sort==='hot')list.sort((a,b)=>hotScore(b)-hotScore(a));
+ if(sort==='resource')list.sort((a,b)=>resourceScore(b)-resourceScore(a));
+ else if(sort==='hot')list.sort((a,b)=>hotScore(b)-hotScore(a));
  else if(sort==='likes')list.sort((a,b)=>(b.likes||0)-(a.likes||0));
  return list;
 }
@@ -1166,12 +1196,51 @@ function renderHotSelection(list){
  $('hotAll').checked=list.length>0&&list.every(item=>hotSelected.has(item.id));
  $('hotAll').indeterminate=hotSelected.size>0&&!$('hotAll').checked;
 }
+function monitorTargetFor(platform,author,authorUrl){
+ const url=String(authorUrl||'').trim(),name=String(author||'').trim();
+ if(platform==='x'){
+  const m=(url||name).match(/(?:(?:x|twitter)\.com\/|^@)([A-Za-z0-9_]{1,15})(?:$|[/?#])/);
+  return m&&!['i','home','search','explore'].includes(m[1].toLowerCase())?'@'+m[1]:'';
+ }
+ if(platform==='douyin'){
+  const m=url.match(/(MS4wLj[A-Za-z0-9_-]{10,200})/);
+  return m?'https://www.douyin.com/user/'+m[1]:'';
+ }
+ if(platform==='bilibili'){
+  const m=url.match(/space\.bilibili\.com\/(\d{1,16})/);
+  return m?m[1]:'';
+ }
+ if(platform==='weibo'){
+  const m=url.match(/weibo\.com\/(?:u\/)?(\d{5,12})/);
+  return m?m[1]:'';
+ }
+ return '';
+}
+async function quickAddAccountRule(platform,target,category,button){
+ if(!target)return toast('该条目未采集到可监控的博主主页标识。');
+ if(button)button.disabled=true;
+ try{
+  const result=await api('/api/hotspots/rules/save',{
+   platform,mode:'account',target,category:category||'漫剧',min_likes:0,enabled:true,
+   options:{video_only:platform!=='weibo',sort:'latest',days:0,lang:platform==='x'?'zh':'',max_items:30,duration:''},
+  });
+  hotRules=result.rules;
+  renderHotRules();
+  toast(`已将 ${target} 加入「${category||'漫剧'}」对标监控`);
+  if(hotSubView==='benchmarks')loadBenchmarks();
+ }catch(error){
+  toast(error.message);
+  if(button)button.disabled=false;
+ }
+}
 function renderHotspots(){
  const tabs=$('hotCategoryTabs');
  tabs.replaceChildren();
  const base=hotItems.filter(item=>hotMatches(item,true));
  const categories=hotCategories();
  if(hotCategory!=='all'&&!categories.includes(hotCategory))hotCategory='all';
+ $('hotCollectTrack').hidden=hotCategory==='all';
+ $('hotCollectTrack').textContent=`仅采「${hotCategory}」`;
  for(const name of ['all',...categories]){
   const count=name==='all'?base.length:base.filter(item=>item.category===name).length;
   const button=el('button',name==='all'?'全部':name);
@@ -1181,6 +1250,12 @@ function renderHotspots(){
   button.onclick=()=>{hotCategory=name;hotSelected.clear();renderHotspots()};
   tabs.append(button);
  }
+ // 同步对标筛选赛道下拉框
+ const benchCat=$('benchCategory');
+ const prevBenchCat=benchCat.value;
+ benchCat.replaceChildren(new Option('全部赛道','all'),...categories.map(name=>new Option(name,name)));
+ if(['all',...categories].includes(prevBenchCat))benchCat.value=prevBenchCat;
+
  const list=filteredHot();
  const valid=new Set(list.map(item=>item.id));
  hotSelected=new Set([...hotSelected].filter(id=>valid.has(id)));
@@ -1199,20 +1274,59 @@ function renderHotspots(){
   checkCell.append(check);
   const source=el('td');
   source.append(el('span',hotPlatformLabels[item.platform]||item.platform,'hot-platform '+item.platform),el('div',hotSourceLabels[item.source]||item.source,'meta'));
-  if(item.author)source.append(el('div',item.author,'meta'));
+  if(item.author){
+   const aRow=el('div',null,'author-row');
+   if(item.author_url){
+    const aLink=el('a',item.author,'author-link');
+    aLink.href=item.author_url;aLink.target='_blank';aLink.rel='noopener noreferrer';
+    aRow.append(aLink);
+   }else{
+    aRow.append(el('div',item.author,'meta'));
+   }
+   const target=monitorTargetFor(item.platform,item.author,item.author_url);
+   if(target&&item.source!=='hotlist'){
+    const followBtn=el('button','+对标','mini-action');
+    followBtn.type='button';
+    followBtn.onclick=()=>quickAddAccountRule(item.platform,target,item.category,followBtn);
+    aRow.append(followBtn);
+   }
+   source.append(aRow);
+  }
   const content=el('td');
+  const wrap=el('div',null,'hot-item-wrap');
+  if(item.cover_url){
+   const thumbBox=el('div',null,'hot-thumb-box');
+   const img=el('img');
+   img.src=item.cover_url;img.alt='';img.loading='lazy';img.referrerPolicy='no-referrer';
+   img.onerror=()=>thumbBox.remove();
+   thumbBox.append(img);
+   if(item.duration)thumbBox.append(el('span',item.duration,'hot-dur'));
+   wrap.append(thumbBox);
+  }
+  const body=el('div',null,'hot-item-body');
   const link=el('a',item.title||'（无标题）','hot-title');
   link.href=item.url;link.target='_blank';link.rel='noopener noreferrer';
-  content.append(link);
+  body.append(link);
+  const badges=el('div',null,'hot-badges');
   if(item.cross_platforms?.length){
    const names=item.cross_platforms.map(p=>hotPlatformLabels[p]||p).join('/');
-   content.append(el('span',`跨平台共振 · ${names}`,'resonance-tag'));
+   badges.append(el('span',`跨平台共振 · ${names}`,'resonance-tag'));
   }
-  if(item.content&&item.content!==item.title)content.append(el('div',item.content,'hot-content'));
-  content.append(el('div',[item.published_at?'发布 '+item.published_at:'','采集 '+fmtTime(item.first_seen),item.has_video?'含视频':''].filter(Boolean).join(' · '),'meta'));
+  for(const sig of item.signals||[]){
+   badges.append(el('span',sig,'signal-tag'));
+  }
+  if(item.comment_insight?.summary){
+   const dBtn=el('button',item.comment_insight.summary,'demand-tag'+(item.comment_insight.level==='强需求'?' strong':''));
+   dBtn.type='button';
+   dBtn.onclick=()=>openCommentsDialog(item,false);
+   badges.append(dBtn);
+  }
+  if(badges.childNodes.length)body.append(badges);
+  if(item.content&&item.content!==item.title)body.append(el('div',item.content,'hot-content'));
+  body.append(el('div',[item.published_at?'发布 '+item.published_at:'','采集 '+fmtTime(item.first_seen),item.has_video?'含视频':'',(!item.cover_url&&item.duration)?'时长 '+item.duration:''].filter(Boolean).join(' · '),'meta'));
   const q=(item.title||item.content||'').replace(/[#【】[\]]/g,' ').trim().slice(0,32);
+  const quick=el('div',null,'hot-quick-links');
   if(q){
-   const quick=el('div',null,'hot-quick-links');
    for(const [label,href] of [
     ['搜网盘','https://www.bing.com/search?q='+encodeURIComponent(q+' 网盘 夸克 百度')],
     ['搜B站','https://search.bilibili.com/all?keyword='+encodeURIComponent(q)],
@@ -1221,8 +1335,17 @@ function renderHotspots(){
    ]){
     const a=el('a',label);a.href=href;a.target='_blank';a.rel='noopener noreferrer';quick.append(a);
    }
-   content.append(quick);
   }
+  if(item.source!=='hotlist'||item.platform==='bilibili'){
+   const cBtn=el('button',item.comment_insight?'看评论需求':'查评论需求');
+   cBtn.type='button';
+   cBtn.onclick=()=>openCommentsDialog(item,!item.comment_insight);
+   quick.append(cBtn);
+  }
+  if(quick.childNodes.length)body.append(quick);
+  wrap.append(body);
+  content.append(wrap);
+
   const category=el('td');
   category.append(el('span',item.category,'cat-tag'));
   if(item.matched)category.append(el('div','命中：'+item.matched,'meta'));
@@ -1231,7 +1354,10 @@ function renderHotspots(){
    box.append(el('div',`第 ${item.hot_rank} 名`));
    if(item.heat)box.append(el('div','热度 '+fmtNum(item.heat)));
   }else{
-   box.append(el('div',`赞 ${fmtNum(item.likes)} · 评 ${fmtNum(item.comments)}`),el('div',`转 ${fmtNum(item.shares)}`+(item.views?` · 播 ${fmtNum(item.views)}`:'')));
+   box.append(
+    el('div',`赞 ${fmtNum(item.likes)} · 评 ${fmtNum(item.comments)}`),
+    el('div',[item.collects?`藏 ${fmtNum(item.collects)}`:'',`转 ${fmtNum(item.shares)}`,item.views?`播 ${fmtNum(item.views)}`:''].filter(Boolean).join(' · '))
+   );
   }
   metrics.append(box);
   const status=el('td');
@@ -1257,6 +1383,201 @@ function renderHotspots(){
   rows.append(tr);
  }
 }
+
+/* ---------- 单条评论区资源需求弹窗 ---------- */
+function renderCommentsInsight(insight){
+ $('hotCommentsSummary').textContent=insight.summary+(insight.via?`（${insight.via}）`:'');
+ const list=$('hotCommentsList');
+ list.replaceChildren();
+ if(!insight.samples?.length){
+  list.append(el('p','未读取到公开评论。','meta'));
+  return;
+ }
+ for(const c of insight.samples){
+  const card=el('div',null,'comment-card'+(c.is_demand?' demand':''));
+  const meta=el('div',null,'comment-meta');
+  meta.append(el('span',(c.author||'匿名用户')+(c.is_demand?' · 命中：'+(c.matched||[]).join('/'):'')),el('span','赞 '+fmtNum(c.likes)));
+  card.append(meta,el('div',c.content,'comment-text'));
+  list.append(card);
+ }
+}
+async function fetchItemComments(item){
+ $('hotCommentsSummary').textContent='正在抓取热门评论并分析求资源信号…';
+ $('hotCommentsRefresh').disabled=true;
+ $('hotCommentsList').replaceChildren();
+ try{
+  const result=await api('/api/hotspots/comments',{id:item.id});
+  item.comment_insight=result.insight;
+  renderCommentsInsight(result.insight);
+  renderHotspots();
+ }catch(error){
+  $('hotCommentsSummary').textContent=error.message;
+ }finally{
+  $('hotCommentsRefresh').disabled=false;
+ }
+}
+function openCommentsDialog(item,autoFetch){
+ activeCommentItem=item;
+ $('hotCommentsTitle').textContent=`[${hotPlatformLabels[item.platform]||item.platform}] ${item.title}`;
+ $('hotCommentsDialog').showModal();
+ if(item.comment_insight&&!autoFetch){
+  renderCommentsInsight(item.comment_insight);
+ }else{
+  fetchItemComments(item);
+ }
+}
+$('hotCommentsClose').onclick=()=>$('hotCommentsDialog').close();
+$('hotCommentsRefresh').onclick=()=>{if(activeCommentItem)fetchItemComments(activeCommentItem)};
+
+/* ---------- 找对标同行视图 ---------- */
+async function loadBenchmarks(){
+ $('benchRefresh').disabled=true;
+ try{
+  const result=await api('/api/hotspots/benchmarks',{platform:$('benchPlatform').value,category:$('benchCategory').value});
+  benchItems=result.items||[];
+  renderBenchmarks();
+ }catch(error){toast(error.message)}
+ finally{$('benchRefresh').disabled=false}
+}
+function renderBenchmarks(){
+ const container=$('benchList');
+ container.replaceChildren();
+ $('benchCount').textContent=`发现 ${benchItems.length} 个候选同行`;
+ $('benchEmpty').hidden=benchItems.length>0;
+ for(const b of benchItems){
+  const card=el('article',null,'bench-card');
+  const head=el('div',null,'bench-head');
+  const who=el('div',null,'bench-author');
+  who.append(el('span',hotPlatformLabels[b.platform]||b.platform,'hot-platform '+b.platform));
+  if(b.author_url){
+   const link=el('a',b.author);link.href=b.author_url;link.target='_blank';link.rel='noopener noreferrer';
+   who.append(link);
+  }else{
+   who.append(el('strong',b.author));
+  }
+  head.append(who,el('span',b.tag,'bench-tag'));
+  const stats=el('div',null,'bench-stats');
+  stats.append(el('span',`命中 ${b.count} 条`),el('span',`最高赞 ${fmtNum(b.max_likes)}`),el('span',`均赞 ${fmtNum(b.avg_likes)}`));
+  if(b.avg_collects)stats.append(el('span',`均藏 ${fmtNum(b.avg_collects)}`));
+  const works=el('ol',null,'bench-works');
+  for(const w of b.top_items||[]){
+   const li=el('li');
+   const a=el('a',`${w.title.slice(0,36)}（赞 ${fmtNum(w.likes)}）`);
+   a.href=w.url;a.target='_blank';a.rel='noopener noreferrer';
+   li.append(a);works.append(li);
+  }
+  const foot=el('div',null,'bench-foot');
+  foot.append(el('span',b.category,'cat-tag'));
+  const btn=el('button',b.already_monitored?'已在监控':(b.monitor_target?'＋加入对标监控':'需主页链接'),b.already_monitored?'':'primary');
+  btn.type='button';
+  btn.disabled=b.already_monitored||!b.monitor_target;
+  btn.onclick=()=>quickAddAccountRule(b.platform,b.monitor_target,b.category,btn);
+  foot.append(btn);
+  card.append(head,stats,el('p',b.reason,'bench-reason'),works,foot);
+  container.append(card);
+ }
+}
+$('benchRefresh').onclick=loadBenchmarks;
+$('benchPlatform').onchange=loadBenchmarks;
+$('benchCategory').onchange=loadBenchmarks;
+
+/* ---------- 拓词挖资源视图 ---------- */
+function renderExpandSelection(){
+ $('expandSelection').textContent=`已选 ${expandSelected.size} 词`;
+ $('expandAddRules').disabled=!expandSelected.size;
+ $('expandAll').checked=expandItems.length>0&&expandItems.every(it=>expandSelected.has(it.word));
+ $('expandAll').indeterminate=expandSelected.size>0&&!$('expandAll').checked;
+}
+function renderExpandRows(){
+ const body=$('expandRows');
+ body.replaceChildren();
+ $('expandEmpty').hidden=expandItems.length>0;
+ renderExpandSelection();
+ for(const item of expandItems){
+  const tr=el('tr');
+  const checkCell=el('td'),check=el('input');
+  check.type='checkbox';check.checked=expandSelected.has(item.word);
+  check.setAttribute('aria-label','选择词 '+item.word);
+  check.onchange=()=>{check.checked?expandSelected.add(item.word):expandSelected.delete(item.word);renderExpandSelection()};
+  checkCell.append(check);
+  const wordCell=el('td');
+  wordCell.append(el('strong',item.word));
+  if(item.in_rules?.length)wordCell.append(el('div','已在规则：'+item.in_rules.map(p=>hotPlatformLabels[p]||p).join('/'),'meta'));
+  const platCell=el('td');
+  for(const p of item.platforms||[])platCell.append(el('span',hotPlatformLabels[p]||p,'hot-platform '+p),' ');
+  const sigCell=el('td');
+  for(const s of item.signals||[])sigCell.append(el('span',s,'signal-tag'),' ');
+  if(!item.signals?.length)sigCell.textContent='—';
+  const quickCell=el('td'),quick=el('div',null,'hot-quick-links');
+  for(const [label,href] of [
+   ['搜网盘','https://www.bing.com/search?q='+encodeURIComponent(item.word+' 网盘 夸克')],
+   ['搜抖音','https://www.douyin.com/search/'+encodeURIComponent(item.word)],
+   ['搜X','https://x.com/search?f=top&q='+encodeURIComponent(item.word)],
+  ]){
+   const a=el('a',label);a.href=href;a.target='_blank';a.rel='noopener noreferrer';quick.append(a);
+  }
+  quickCell.append(quick);
+  tr.append(checkCell,wordCell,platCell,sigCell,quickCell);
+  body.append(tr);
+ }
+}
+async function runExpand(){
+ const seed=$('expandSeed').value.trim();
+ if(!seed)return;
+ const plats=[['expPlatDouyin','douyin'],['expPlatWeb','web'],['expPlatBili','bilibili'],['expPlatWeibo','weibo']]
+  .filter(([id])=>$(id).checked).map(([,p])=>p);
+ if(!plats.length){$('expandStatus').textContent='请至少勾选一个拓词平台。';return}
+ $('expandSubmit').disabled=true;
+ $('expandStatus').textContent=`正在裂变「${seed}」的下拉联想词…`;
+ try{
+  const result=await api('/api/hotspots/expand',{seed,platforms:plats,mode:$('expandMode').value});
+  expandItems=result.items||[];
+  expandSelected.clear();
+  const parts=Object.entries(result.stats||{}).map(([p,s])=>`${hotPlatformLabels[p]||p} ${s.found} 条`+(s.via==='window'?'（窗口）':''));
+  $('expandStatus').textContent=`共挖出 ${result.total} 个去重长尾词（${parts.join(' · ')}）。勾选后可一键加为采集规则。`;
+  renderExpandRows();
+ }catch(error){
+  $('expandStatus').textContent=error.message;
+ }finally{
+  $('expandSubmit').disabled=false;
+ }
+}
+$('expandForm').onsubmit=e=>{e.preventDefault();runExpand()};
+for(const chip of document.querySelectorAll('[data-seed]')){
+ chip.onclick=()=>{$('expandSeed').value=chip.dataset.seed;runExpand()};
+}
+$('expandAll').onchange=()=>{
+ expandSelected=$('expandAll').checked?new Set(expandItems.map(i=>i.word)):new Set();
+ renderExpandRows();
+};
+$('expandAddRules').onclick=async()=>{
+ const words=[...expandSelected];
+ if(!words.length)return;
+ const platform=$('expandRulePlatform').value;
+ const category=$('expandRuleCategory').value.trim()||'漫剧';
+ $('expandAddRules').disabled=true;
+ let added=0,skipped=0;
+ try{
+  for(const word of words){
+   try{
+    const res=await api('/api/hotspots/rules/save',{
+     platform,mode:'keyword',target:word,category,min_likes:platform==='bilibili'?0:20,enabled:true,
+     options:{video_only:platform!=='weibo',sort:'top',days:platform==='bilibili'||platform==='weibo'?0:7,lang:platform==='x'?'zh':'',max_items:30,duration:''},
+    });
+    hotRules=res.rules;added++;
+   }catch(err){
+    if(err.message.includes('相同'))skipped++;
+    else throw err;
+   }
+  }
+  expandSelected.clear();
+  renderHotRules();
+  renderExpandRows();
+  toast(`已添加 ${added} 条采集规则`+(skipped?`（${skipped} 条已存在跳过）`:''));
+ }catch(error){toast(error.message)}
+ finally{renderExpandSelection()}
+};
+
 function renderHotJob(){
  const job=model?.hotspot_job;
  if(!job)return;
@@ -1281,6 +1602,7 @@ function renderHotJob(){
  }
  $('hotStop').hidden=!job.running;
  $('hotCollect').disabled=job.running;
+ $('hotCollectTrack').disabled=job.running;
  if(hotLastFinished!==null&&job.finished&&job.finished!==hotLastFinished&&!job.running)loadHotspots();
  hotLastFinished=job.finished||0;
 }
@@ -1294,11 +1616,17 @@ $('hotCollect').onclick=async()=>{
  try{await api('/api/hotspots/collect',{});toast('已开始采集热点');await refresh()}
  catch(error){toast(error.message);$('hotCollect').disabled=false}
 };
+$('hotCollectTrack').onclick=async()=>{
+ if(hotCategory==='all')return;
+ $('hotCollectTrack').disabled=true;
+ try{await api('/api/hotspots/collect',{scope:{hotlist:false,rules:true,category:hotCategory}});toast(`已开始采集赛道「${hotCategory}」`);await refresh()}
+ catch(error){toast(error.message);$('hotCollectTrack').disabled=false}
+};
 $('hotStop').onclick=async()=>{
  try{await api('/api/hotspots/stop',{});toast('已请求停止采集')}catch(error){toast(error.message)}
 };
 $('hotSearch').oninput=()=>{hotSelected.clear();renderHotspots()};
-for(const id of ['hotPlatform','hotStatus','hotSort','hotVideoOnly'])$(id).onchange=()=>{hotSelected.clear();renderHotspots()};
+for(const id of ['hotPlatform','hotStatus','hotSort','hotVideoOnly','hotSignalOnly'])$(id).onchange=()=>{hotSelected.clear();renderHotspots()};
 $('hotAll').onchange=()=>{
  const list=filteredHot().slice(0,500);
  hotSelected=$('hotAll').checked?new Set(list.map(item=>item.id)):new Set();
@@ -1359,12 +1687,15 @@ const rulePlaceholders={
  'bilibili:keyword':'关键词，例如 漫剧 全集 / 海外版漫剧','bilibili:account':'数字 UID，或 space.bilibili.com/UID 链接',
 };
 function syncRulePlaceholder(){
- const isX=$('rulePlatform').value==='x';
+ const plat=$('rulePlatform').value;
+ const isX=plat==='x';
+ const isDy=plat==='douyin';
  $('ruleModeList').hidden=!isX;
  $('ruleModeList').disabled=!isX;
  if(!isX&&$('ruleMode').value==='list')$('ruleMode').value='keyword';
  $('ruleLangField').hidden=!isX;
- $('ruleTarget').placeholder=rulePlaceholders[`${$('rulePlatform').value}:${$('ruleMode').value}`]||'关键词或目标';
+ $('ruleDurationField').hidden=!isDy;
+ $('ruleTarget').placeholder=rulePlaceholders[`${plat}:${$('ruleMode').value}`]||'关键词或目标';
 }
 $('rulePlatform').onchange=syncRulePlaceholder;
 $('ruleMode').onchange=syncRulePlaceholder;
@@ -1376,6 +1707,8 @@ function describeRuleCond(rule){
  if(opts.video_only)parts.push('只要视频');
  if(opts.sort==='latest')parts.push('最新');
  if(opts.days>0)parts.push(`近${opts.days}天`);
+ if(opts.max_items&&opts.max_items!==30)parts.push(`${opts.max_items}条`);
+ if(rule.platform==='douyin'&&opts.duration)parts.push(ruleDurationLabels[opts.duration]||opts.duration);
  if(rule.platform==='x'&&opts.lang)parts.push({zh:'中文',en:'英文',ja:'日文'}[opts.lang]||opts.lang);
  return parts.length?parts.join(' · '):'默认';
 }
@@ -1398,15 +1731,27 @@ function renderHotRules(){
    catch(error){toggle.checked=!toggle.checked;$('ruleStatus').textContent=error.message}
   };
   enabledCell.append(toggle);
-  const removeCell=el('td'),remove=el('button','删除','text-button');
+  const actionCell=el('td'),actions=el('div',null,'rule-actions');
+  const tryBtn=el('button','试采','text-button');
+  tryBtn.type='button';
+  tryBtn.onclick=async()=>{
+   try{
+    await api('/api/hotspots/collect',{scope:{rule_id:rule.id}});
+    $('hotRulesDialog').close();
+    toast(`已开始试采「${rule.target}」`);
+    await refresh();
+   }catch(error){$('ruleStatus').textContent=error.message}
+  };
+  const remove=el('button','删除','text-button');
   remove.type='button';
   remove.onclick=async()=>{
    if(!confirm(`删除规则「${rule.target}」？`))return;
    try{const result=await api('/api/hotspots/rules/delete',{id:rule.id});hotRules=result.rules;renderHotRules()}
    catch(error){$('ruleStatus').textContent=error.message}
   };
-  removeCell.append(remove);
-  tr.append(enabledCell,el('td',rule.last_result?`${fmtTime(rule.last_run)} · ${rule.last_result}`:'尚未执行'),removeCell);
+  actions.append(tryBtn,remove);
+  actionCell.append(actions);
+  tr.append(enabledCell,el('td',rule.last_result?`${fmtTime(rule.last_run)} · ${rule.last_result}`:'尚未执行'),actionCell);
   body.append(tr);
  }
 }
@@ -1428,6 +1773,7 @@ $('hotRuleForm').onsubmit=async event=>{
  event.preventDefault();
  const minLikes=$('ruleMinLikes').valueAsNumber;
  const days=Number($('ruleDays').value)||0;
+ const maxItems=Number($('ruleMaxItems').value)||30;
  try{
   const result=await api('/api/hotspots/rules/save',{
    platform:$('rulePlatform').value,mode:$('ruleMode').value,target:$('ruleTarget').value.trim(),
@@ -1436,12 +1782,14 @@ $('hotRuleForm').onsubmit=async event=>{
     video_only:$('ruleVideoOnly').checked,
     sort:$('ruleSort').value,
     days,
+    max_items:maxItems,
+    duration:$('rulePlatform').value==='douyin'?$('ruleDuration').value:'',
     lang:$('rulePlatform').value==='x'?$('ruleLang').value:'',
    },
   });
   hotRules=result.rules;
   $('ruleTarget').value='';
-  $('ruleStatus').textContent='规则已添加，下次采集时执行。';
+  $('ruleStatus').textContent='规则已添加，可点右侧「试采」立即验证。';
   renderHotRules();
  }catch(error){$('ruleStatus').textContent=error.message}
 };

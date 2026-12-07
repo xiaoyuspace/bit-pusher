@@ -6,7 +6,7 @@ import time
 import uuid
 
 import store
-from hotspot import sources
+from hotspot import discovery, sources
 
 STATUSES = ('new', 'collecting', 'ready', 'published', 'ignored')
 PLATFORMS = {'x': 'X', 'douyin': '抖音', 'weibo': '微博', 'bilibili': 'B站'}
@@ -110,7 +110,7 @@ def classify(text, keywords, exclude=None):
 
 
 def save_items(items):
-    """去重写入；已存在的条目只刷新热度指标，保留人工状态与资源备注。返回新增数量。"""
+    """去重写入；已存在的条目刷新热度并补齐缺失的作者链接/封面/时长/信号，保留人工状态与资源备注。"""
     now = time.time()
     new = 0
     with store.connect() as db:
@@ -118,21 +118,40 @@ def save_items(items):
         for it in items:
             if not it.get('external_id') or not it.get('platform'):
                 continue
+            signals = it.get('signals') or discovery.detect_resource_signals(
+                (it.get('title') or '') + ' ' + (it.get('content') or ''),
+                collects=it.get('collects') or 0,
+                likes=it.get('likes') or 0,
+            )
+            sig_json = json.dumps(signals, ensure_ascii=False)
+            author_url = it.get('author_url') or ''
+            cover_url = it.get('cover_url') or ''
+            duration = it.get('duration') or ''
+            collects = int(it.get('collects') or 0)
             row = db.execute('SELECT id FROM hotspots WHERE platform=? AND external_id=?',
                              (it['platform'], it['external_id'])).fetchone()
             if row:
-                db.execute('''UPDATE hotspots SET likes=?,comments=?,shares=?,views=?,heat=?,hot_rank=?,last_seen=?,
-                              title=CASE WHEN ?<>'' THEN ? ELSE title END WHERE id=?''',
-                           (it['likes'], it['comments'], it['shares'], it['views'], it['heat'], it['hot_rank'], now,
-                            it['title'], it['title'], row['id']))
+                db.execute('''UPDATE hotspots SET likes=?,comments=?,shares=?,collects=MAX(collects,?),views=?,
+                              heat=?,hot_rank=?,last_seen=?,
+                              title=CASE WHEN ?<>'' THEN ? ELSE title END,
+                              author_url=CASE WHEN author_url='' AND ?<>'' THEN ? ELSE author_url END,
+                              cover_url=CASE WHEN cover_url='' AND ?<>'' THEN ? ELSE cover_url END,
+                              duration=CASE WHEN duration='' AND ?<>'' THEN ? ELSE duration END,
+                              signals=CASE WHEN ?<>'[]' THEN ? ELSE signals END
+                              WHERE id=?''',
+                           (it['likes'], it['comments'], it['shares'], collects, it['views'], it['heat'],
+                            it['hot_rank'], now, it['title'], it['title'], author_url, author_url,
+                            cover_url, cover_url, duration, duration, sig_json, sig_json, row['id']))
             else:
-                db.execute('''INSERT INTO hotspots(platform,source,external_id,category,matched,author,title,content,url,
-                              likes,comments,shares,views,heat,hot_rank,has_video,published_at,first_seen,last_seen)
-                              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                db.execute('''INSERT INTO hotspots(platform,source,external_id,category,matched,author,author_url,
+                              cover_url,duration,title,content,url,likes,comments,shares,collects,views,heat,
+                              hot_rank,has_video,published_at,signals,first_seen,last_seen)
+                              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                            (it['platform'], it['source'], it['external_id'], it.get('category') or '其他',
-                            it.get('matched', ''), it['author'], it['title'], it['content'], it['url'],
-                            it['likes'], it['comments'], it['shares'], it['views'], it['heat'], it['hot_rank'],
-                            int(bool(it['has_video'])), it['published_at'], now, now))
+                            it.get('matched', ''), it['author'], author_url, cover_url, duration,
+                            it['title'], it['content'], it['url'], it['likes'], it['comments'], it['shares'],
+                            collects, it['views'], it['heat'], it['hot_rank'], int(bool(it['has_video'])),
+                            it['published_at'], sig_json, now, now))
                 new += 1
     return new
 
@@ -181,6 +200,24 @@ def list_items(limit=1500):
     items = [dict(row) for row in rows]
     for item in items:
         item['has_video'] = bool(item['has_video'])
+        try:
+            sigs = json.loads(item.get('signals') or '[]')
+            if not isinstance(sigs, list):
+                sigs = []
+        except Exception:
+            sigs = []
+        if not sigs:
+            sigs = discovery.detect_resource_signals(
+                (item.get('title') or '') + ' ' + (item.get('content') or ''),
+                collects=item.get('collects') or 0,
+                likes=item.get('likes') or 0,
+            )
+        item['signals'] = sigs
+        try:
+            ci = json.loads(item.get('comment_insight') or 'null')
+            item['comment_insight'] = ci if isinstance(ci, dict) else None
+        except Exception:
+            item['comment_insight'] = None
     _attach_resonance(items)
     return items
 
@@ -234,7 +271,7 @@ def prune():
 
 def validate_rule_options(raw):
     if raw is None:
-        return {'video_only': False, 'sort': 'top', 'days': 0, 'lang': ''}
+        return {'video_only': False, 'sort': 'top', 'days': 0, 'lang': '', 'max_items': 30, 'duration': ''}
     if not isinstance(raw, dict):
         raise ValueError('规则筛选选项格式无效。')
     video_only = raw.get('video_only', False)
@@ -249,7 +286,14 @@ def validate_rule_options(raw):
     lang = str(raw.get('lang') or '').strip().lower()
     if lang not in ('', 'zh', 'en', 'ja'):
         raise ValueError('语言筛选取值无效。')
-    return {'video_only': video_only, 'sort': sort, 'days': days, 'lang': lang}
+    max_items = raw.get('max_items', 30)
+    if type(max_items) is not int or max_items not in (15, 30, 50, 80):
+        raise ValueError('目标采集条数仅支持 15、30、50 或 80。')
+    duration = str(raw.get('duration') or '').strip()
+    if duration not in ('', 'under_1m', '1m_5m', 'over_5m'):
+        raise ValueError('视频时长筛选取值无效。')
+    return {'video_only': video_only, 'sort': sort, 'days': days, 'lang': lang,
+            'max_items': max_items, 'duration': duration}
 
 
 def validate_rule(data):
@@ -387,8 +431,20 @@ def _reserve(pid):
 
 def start(trigger='manual', scope=None):
     scope = scope if isinstance(scope, dict) else {}
-    scope = {'hotlist': scope.get('hotlist', True) is not False, 'rules': scope.get('rules', True) is not False}
-    if not scope['hotlist'] and not scope['rules']:
+    rule_id = str(scope.get('rule_id') or '').strip()
+    category = str(scope.get('category') or '').strip()
+    if rule_id:
+        if not re.fullmatch(r'[0-9a-f]{32}', rule_id):
+            raise ValueError('规则编号无效。')
+        normalized = {'hotlist': False, 'rules': True, 'rule_id': rule_id, 'category': ''}
+    else:
+        normalized = {
+            'hotlist': scope.get('hotlist', True) is not False,
+            'rules': scope.get('rules', True) is not False,
+            'rule_id': '',
+            'category': '' if category in ('', 'all') else category[:20],
+        }
+    if not normalized['hotlist'] and not normalized['rules']:
         raise ValueError('请至少选择一种采集范围。')
     if not _run_lock.acquire(blocking=False):
         raise ValueError('热点采集正在进行中，请稍候。')
@@ -396,7 +452,7 @@ def start(trigger='manual', scope=None):
     job.update(running=True, trigger=trigger, started=time.time(), message='正在采集热点…', results=[],
                paused=False, new=0)
     try:
-        threading.Thread(target=_run, args=(scope,), daemon=True).start()
+        threading.Thread(target=_run, args=(normalized,), daemon=True).start()
     except Exception:
         job['running'] = False
         _run_lock.release()
@@ -506,7 +562,17 @@ def _run(scope):
             log(f'{label}：{summary}')
 
         if scope['rules']:
-            rules = [rule for rule in list_rules() if rule['enabled']]
+            all_rules = list_rules()
+            if scope.get('rule_id'):
+                rules = [r for r in all_rules if r['id'] == scope['rule_id']]
+                if not rules:
+                    log('未找到指定的采集规则。')
+            elif scope.get('category'):
+                rules = [r for r in all_rules if r['enabled'] and r['category'] == scope['category']]
+                if not rules:
+                    log(f'赛道「{scope["category"]}」下暂无已启用的采集规则，仅执行热榜筛选。')
+            else:
+                rules = [rule for rule in all_rules if rule['enabled']]
             for rule in rules:
                 _check_stop()
                 if rule['platform'] == 'bilibili':
@@ -597,6 +663,77 @@ def _run(scope):
     finally:
         job.update(running=False, finished=time.time())
         _run_lock.release()
+
+
+def benchmarks(platform='all', category='all', limit=30):
+    if platform not in ('all', *PLATFORMS.keys()):
+        raise ValueError('平台筛选无效。')
+    return {
+        'items': discovery.discover_benchmarks(list_items(limit=1500), list_rules(),
+                                               platform=platform, category=category or 'all', limit=limit),
+    }
+
+
+def expand_keywords(seed, platforms=None, mode='resource'):
+    settings = store.get_settings()
+    proxy = settings['hotspot_http_proxy']
+    pid = settings['hotspot_profile']
+    result = discovery.expand_keywords(seed, platforms=platforms, mode=mode, proxy=proxy, pid=pid)
+    existing = {(r['platform'], r['target'].strip().lower()) for r in list_rules() if r['mode'] == 'keyword'}
+    for item in result['items']:
+        word_low = item['word'].lower()
+        item['in_rules'] = [p for p in item['platforms'] if (p, word_low) in existing]
+    return result
+
+
+def inspect_comments(item_id):
+    """抓取单条热点的热门评论并分析网盘拉新“求资源/剧名”需求，结果持久化到数据库。"""
+    if type(item_id) is not int or item_id <= 0:
+        raise ValueError('热点编号无效。')
+    with store.connect() as db:
+        row = db.execute('SELECT * FROM hotspots WHERE id=?', (item_id,)).fetchone()
+    if not row:
+        raise ValueError('热点不存在或已被删除。')
+    item = dict(row)
+    plat, url = item['platform'], item['url']
+    settings = store.get_settings()
+    proxy = settings['hotspot_http_proxy']
+    pid = settings['hotspot_profile']
+    comments = None
+    via = ''
+    if plat == 'bilibili':
+        comments = sources.fetch_bilibili_comments(url, proxy=proxy, limit=25)
+        via = '免登录接口'
+    elif plat == 'weibo':
+        try:
+            comments = sources.fetch_weibo_comments(url, proxy=proxy, limit=25)
+            via = '免登录接口'
+        except sources.SourceBlocked:
+            if not pid:
+                raise ValueError('微博评论接口需要登录，请先在「策略与设置」指定采集窗口。') from None
+    if comments is None:
+        if not pid:
+            raise ValueError(f'{PLATFORMS.get(plat, plat)}查评论需要先在「策略与设置」指定采集窗口。')
+        if plat in ('douyin', 'weibo', 'x') and item['source'] == 'hotlist' and '/search' in url:
+            raise ValueError('该条是热搜词条而非具体作品，请先通过关键词采集具体作品后再查评论。')
+        _reserve(pid)
+        try:
+            from hotspot.browser_collect import CollectBlocked, collect_item_comments
+            try:
+                comments = collect_item_comments(pid, plat, url, limit=25)
+            except CollectBlocked as exc:
+                raise ValueError(str(exc)) from None
+            via = '采集窗口'
+        finally:
+            busy_profiles.discard(pid)
+
+    insight = discovery.analyze_comments(comments)
+    insight['via'] = via
+    insight['checked_at'] = time.time()
+    with store.connect() as db:
+        db.execute('UPDATE hotspots SET comment_insight=? WHERE id=?',
+                   (json.dumps(insight, ensure_ascii=False), item_id))
+    return {'id': item_id, 'title': item['title'], 'platform': plat, 'url': url, 'insight': insight}
 
 
 def scheduler_loop():

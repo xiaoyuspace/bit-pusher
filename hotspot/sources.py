@@ -29,17 +29,45 @@ class SourceBlocked(Exception):
     """数据源要求登录或访客验证，需要改用采集窗口。"""
 
 
+def safe_http_url(value):
+    text = str(value or '').strip()
+    if text.startswith('//'):
+        text = 'https:' + text
+    if re.match(r'^https?://[^\s<>"\']+$', text, re.I):
+        return text[:1000]
+    return ''
+
+
+def fmt_duration(seconds):
+    try:
+        total = int(float(seconds))
+    except (TypeError, ValueError):
+        return ''
+    if total <= 0:
+        return ''
+    if total >= 3600:
+        return f'{total // 3600}:{(total % 3600) // 60:02d}:{total % 60:02d}'
+    return f'{total // 60}:{total % 60:02d}'
+
+
 def make_item(**fields):
     item = {
         'platform': '', 'source': 'hotlist', 'external_id': '', 'category': '', 'matched': '',
-        'author': '', 'title': '', 'content': '', 'url': '', 'likes': 0, 'comments': 0,
-        'shares': 0, 'views': 0, 'heat': 0, 'hot_rank': 0, 'has_video': False, 'published_at': '',
+        'author': '', 'author_url': '', 'cover_url': '', 'duration': '',
+        'title': '', 'content': '', 'url': '', 'likes': 0, 'comments': 0,
+        'shares': 0, 'collects': 0, 'views': 0, 'heat': 0, 'hot_rank': 0,
+        'has_video': False, 'published_at': '', 'signals': [], 'comment_insight': '',
     }
     item.update(fields)
     item['title'] = str(item['title'] or '').strip()[:300]
     item['content'] = str(item['content'] or '').strip()[:4000]
     item['author'] = str(item['author'] or '').strip()[:100]
+    item['author_url'] = safe_http_url(item.get('author_url'))
+    item['cover_url'] = safe_http_url(item.get('cover_url'))
+    item['duration'] = str(item.get('duration') or '').strip()[:20]
     item['external_id'] = str(item['external_id'])[:200]
+    if not isinstance(item.get('signals'), list):
+        item['signals'] = []
     return item
 
 
@@ -304,7 +332,9 @@ def parse_bilibili_popular(data, author_prefix='B站热门', source='hotlist'):
             continue
         seen.add(bvid)
         stat = row.get('stat') or {}
-        owner = (row.get('owner') or {}).get('name') or ''
+        owner_obj = row.get('owner') or {}
+        owner = owner_obj.get('name') or ''
+        mid = str(owner_obj.get('mid') or '').strip()
         tname = str(row.get('tname') or '').strip()
         desc = str(row.get('desc') or '').strip()
         pub = row.get('pubdate')
@@ -313,9 +343,13 @@ def parse_bilibili_popular(data, author_prefix='B站热门', source='hotlist'):
         items.append(make_item(
             platform='bilibili', source=source, external_id='bv:' + bvid,
             author=(f'{owner}（{tname}）' if owner and tname else (owner or author_prefix)),
+            author_url=(f'https://space.bilibili.com/{mid}' if mid.isdigit() else ''),
+            cover_url=row.get('pic') or '',
+            duration=fmt_duration(row.get('duration')),
             title=title, content=desc[:400], url=f'https://www.bilibili.com/video/{bvid}',
             likes=to_int(stat.get('like')), comments=to_int(stat.get('reply')),
-            shares=to_int(stat.get('share')), views=views, heat=views, hot_rank=index,
+            shares=to_int(stat.get('share')), collects=to_int(stat.get('favorite')),
+            views=views, heat=views, hot_rank=index,
             has_video=True, published_at=published,
         ))
     return items
@@ -391,13 +425,19 @@ def parse_bilibili_search(data, rule):
         pub = row.get('pubdate')
         published = datetime.fromtimestamp(int(pub)).strftime('%Y-%m-%d %H:%M') if str(pub).isdigit() else ''
         views = to_int(row.get('play'))
+        mid = str(row.get('mid') or '').strip()
         items.append(make_item(
             platform='bilibili', source=rule['mode'], external_id='bv:' + bvid,
-            author=str(row.get('author') or ''), title=title,
+            author=str(row.get('author') or ''),
+            author_url=(f'https://space.bilibili.com/{mid}' if mid.isdigit() else ''),
+            cover_url=row.get('pic') or '',
+            duration=str(row.get('duration') or ''),
+            title=title,
             content=strip_html(row.get('description'))[:400],
             url=f'https://www.bilibili.com/video/{bvid}',
             likes=to_int(row.get('like') or row.get('favorites')),
-            comments=to_int(row.get('review')), shares=0, views=views, heat=views,
+            comments=to_int(row.get('review')), shares=0,
+            collects=to_int(row.get('favorites')), views=views, heat=views,
             has_video=True, published_at=published,
         ))
     return items
@@ -523,7 +563,15 @@ def parse_fxtwitter(data, rule):
     text = re.sub(r'\s*https://t\.co/\S+$', '', text).strip()
     media = tweet.get('media') or {}
     videos = media.get('videos') or []
+    photos = media.get('photos') or []
     has_video = bool(videos) or any((m or {}).get('type') in ('video', 'gif') for m in (media.get('all') or []))
+    cover = ''
+    duration = ''
+    if videos and isinstance(videos[0], dict):
+        cover = videos[0].get('thumbnail_url') or ''
+        duration = fmt_duration(videos[0].get('duration'))
+    elif photos and isinstance(photos[0], dict):
+        cover = photos[0].get('url') or ''
     published = ''
     raw_time = str(tweet.get('created_at') or '')
     try:
@@ -534,10 +582,13 @@ def parse_fxtwitter(data, rule):
     return make_item(
         platform='x', source=rule['mode'], external_id=tid,
         author=('@' + screen if screen else str(author.get('name') or '')),
+        author_url=(f'https://x.com/{screen}' if screen else ''),
+        cover_url=cover, duration=duration,
         title=(text.split('\n', 1)[0][:120] or '（无正文）'), content=text,
         url=f'https://x.com/{screen or "i"}/status/{tid}',
         likes=to_int(tweet.get('likes')), comments=to_int(tweet.get('replies')),
-        shares=to_int(tweet.get('retweets')), views=to_int(tweet.get('views')),
+        shares=to_int(tweet.get('retweets')), collects=to_int(tweet.get('bookmarks')),
+        views=to_int(tweet.get('views')),
         has_video=has_video, published_at=published,
     )
 
@@ -551,10 +602,17 @@ def parse_syndication(data, rule):
     text = re.sub(r'\s*https://t\.co/\S+$', '', text).strip()
     media = data.get('mediaDetails') or []
     has_video = bool(data.get('video')) or any(m.get('type') in ('video', 'animated_gif') for m in media)
+    cover = ''
+    if media and isinstance(media[0], dict):
+        cover = media[0].get('media_url_https') or ''
+    elif isinstance(data.get('video'), dict):
+        cover = data['video'].get('poster') or ''
     tid = str(data['id_str'])
     return make_item(
         platform='x', source=rule['mode'], external_id=tid,
         author=('@' + screen if screen else str(user.get('name') or '')),
+        author_url=(f'https://x.com/{screen}' if screen else ''),
+        cover_url=cover,
         title=(text.split('\n', 1)[0][:120] or '（无正文）'), content=text,
         url=f'https://x.com/{screen or "i"}/status/{tid}',
         likes=to_int(data.get('favorite_count')), comments=to_int(data.get('conversation_count')),
@@ -660,12 +718,21 @@ def parse_weibo(data, rule):
         seen.add(mid)
         text = strip_html(blog.get('text'))
         user = blog.get('user') or {}
+        uid = str(user.get('id') or '').strip()
+        page_info = blog.get('page_info') or {}
+        pics = blog.get('pics') or []
+        cover = (page_info.get('page_pic') or {}).get('url') if isinstance(page_info.get('page_pic'), dict) else (page_info.get('page_pic') or '')
+        if not cover and pics and isinstance(pics[0], dict):
+            cover = pics[0].get('url') or ''
         items.append(make_item(
             platform='weibo', source=rule['mode'], external_id=mid, author=user.get('screen_name', ''),
+            author_url=(f'https://weibo.com/u/{uid}' if uid.isdigit() else ''),
+            cover_url=cover,
+            duration=fmt_duration((page_info.get('media_info') or {}).get('duration')),
             title=text.split('\n', 1)[0][:120], content=text, url=f'https://m.weibo.cn/detail/{mid}',
             likes=to_int(blog.get('attitudes_count')), comments=to_int(blog.get('comments_count')),
             shares=to_int(blog.get('reposts_count')),
-            has_video=(blog.get('page_info') or {}).get('type') == 'video',
+            has_video=page_info.get('type') == 'video',
             published_at=str(blog.get('created_at') or ''),
         ))
     return items
@@ -693,3 +760,232 @@ def short_error(exc):
 
 def now_text():
     return time.strftime('%Y-%m-%d %H:%M:%S')
+
+
+# ---------- 免登录下拉联想拓词（B站 / 微博 / 抖音） ----------
+
+def parse_bilibili_suggest(data):
+    words, seen = [], set()
+    if not isinstance(data, dict):
+        return words
+    candidates = []
+    result = data.get('result')
+    if isinstance(result, dict) and isinstance(result.get('tag'), list):
+        candidates.extend(result['tag'])
+    elif isinstance(result, list):
+        candidates.extend(result)
+    for value in data.values():
+        if isinstance(value, dict) and ('value' in value or 'term' in value):
+            candidates.append(value)
+    for row in candidates:
+        if not isinstance(row, dict):
+            continue
+        word = strip_html(row.get('value') or row.get('term') or row.get('name') or '')
+        if word and word not in seen:
+            seen.add(word)
+            words.append(word)
+    return words
+
+
+def parse_baidu_suggest(data):
+    words, seen = [], set()
+    if not isinstance(data, dict):
+        return words
+    for row in data.get('g') or []:
+        if not isinstance(row, dict):
+            continue
+        word = strip_html(row.get('q') or '')
+        if word and word not in seen:
+            seen.add(word)
+            words.append(word)
+    return words
+
+
+def fetch_baidu_suggest(query, proxy=''):
+    op = opener(proxy)
+    url = 'https://www.baidu.com/sugrec?' + urllib.parse.urlencode({'prod': 'pc', 'wd': query})
+    data = json.loads(read(op, url, {'Referer': 'https://www.baidu.com/'}, timeout=10))
+    return parse_baidu_suggest(data)
+
+
+def parse_bing_suggest(html_text):
+    words, seen = [], set()
+    for match in re.finditer(r'\bquery="([^"]+)"', str(html_text or '')):
+        word = html.unescape(match.group(1)).strip()
+        if word and word not in seen:
+            seen.add(word)
+            words.append(word)
+    return words
+
+
+def fetch_bing_suggest(query, proxy=''):
+    op = opener(proxy)
+    url = 'https://cn.bing.com/AS/Suggestions?' + urllib.parse.urlencode({'mkt': 'zh-cn', 'cvid': '1', 'qry': query})
+    text = read(op, url, {'Accept': 'text/html'}, timeout=10).decode('utf-8', 'replace')
+    return parse_bing_suggest(text)
+
+
+def fetch_web_suggest(query, proxy=''):
+    words, seen = [], set()
+    for fn in (fetch_baidu_suggest, fetch_bing_suggest):
+        try:
+            for w in fn(query, proxy=proxy):
+                if w not in seen:
+                    seen.add(w)
+                    words.append(w)
+        except Exception:
+            continue
+    return words
+
+
+def fetch_bilibili_suggest(query, proxy=''):
+    op = opener(proxy)
+    url = 'https://s.search.bilibili.com/main/suggest?' + urllib.parse.urlencode({'term': query, 'main_ver': 'v1'})
+    try:
+        data = json.loads(read(op, url, {'Referer': 'https://search.bilibili.com/'}, timeout=10))
+        words = parse_bilibili_suggest(data)
+        if words:
+            return words
+    except Exception:
+        pass
+    # B 站免登录 suggest 受限时，回退取全网「B站」相关下拉词
+    return fetch_baidu_suggest(query + ' b站', proxy=proxy)
+
+
+def parse_weibo_suggest(data):
+    words, seen = [], set()
+    if not isinstance(data, dict):
+        return words
+    payload = data.get('data') if isinstance(data.get('data'), dict) else data
+    for row in (payload.get('querys') or []) + (payload.get('topics') or []):
+        if not isinstance(row, dict):
+            continue
+        word = strip_html(row.get('key') or row.get('topic') or row.get('word') or '')
+        if word and word not in seen:
+            seen.add(word)
+            words.append(word)
+    return words
+
+
+def fetch_weibo_suggest(query, proxy=''):
+    op = opener(proxy)
+    url = 'https://s.weibo.com/ajax/topsuggest.php?' + urllib.parse.urlencode({'key': query})
+    try:
+        raw = read(op, url, {'Referer': 'https://s.weibo.com/', 'X-Requested-With': 'XMLHttpRequest'}, timeout=10)
+        text = raw.decode('utf-8', 'replace').strip()
+        if text.startswith('try{') or '(' in text[:30]:
+            match = re.search(r'\((\{.*\})\)', text, re.S)
+            if match:
+                text = match.group(1)
+        words = parse_weibo_suggest(json.loads(text))
+        if words:
+            return words
+    except Exception:
+        pass
+    # 微博免登录 topsuggest 返回空壳时，回退取全网「微博」相关下拉词
+    return fetch_baidu_suggest(query + ' 微博', proxy=proxy)
+
+
+def parse_douyin_suggest(data):
+    words, seen = [], set()
+    if not isinstance(data, dict):
+        return words
+    for row in data.get('sug_list') or (data.get('data') or {}).get('sug_list') or []:
+        if not isinstance(row, dict):
+            continue
+        word = strip_html(row.get('content') or row.get('word') or '')
+        if word and word not in seen:
+            seen.add(word)
+            words.append(word)
+    return words
+
+
+def fetch_douyin_suggest(query, proxy=''):
+    jar = http.cookiejar.CookieJar()
+    op = opener(proxy, jar)
+    try:
+        read(op, 'https://www.douyin.com/passport/general/login_guiding_strategy/?aid=6383',
+             {'Referer': 'https://www.douyin.com/'}, timeout=8)
+    except Exception:
+        pass
+    url = ('https://www.douyin.com/aweme/v1/web/search/sug/?' +
+           urllib.parse.urlencode({'keyword': query, 'source': 'normal_search', 'aid': '6383',
+                                   'device_platform': 'webapp'}))
+    data = json.loads(read(op, url, {'Referer': 'https://www.douyin.com/'}, timeout=10))
+    return parse_douyin_suggest(data)
+
+
+# ---------- 免登录单条热门评论抓取（B站 / 微博） ----------
+
+def parse_bilibili_comments(data, limit=25):
+    if not isinstance(data, dict) or data.get('code') != 0:
+        raise SourceBlocked('B 站评论接口暂时受限')
+    payload = data.get('data') or {}
+    rows = list(payload.get('hots') or []) + list(payload.get('replies') or [])
+    items, seen = [], set()
+    for row in rows:
+        rpid = str(row.get('rpid') or '')
+        text = strip_html((row.get('content') or {}).get('message'))
+        if not text or (rpid and rpid in seen):
+            continue
+        if rpid:
+            seen.add(rpid)
+        items.append({
+            'author': str((row.get('member') or {}).get('uname') or '')[:60],
+            'content': text[:400],
+            'likes': to_int(row.get('like')),
+        })
+        if len(items) >= limit:
+            break
+    return items
+
+
+def fetch_bilibili_comments(url_or_bvid, proxy='', limit=25):
+    match = re.search(r'(BV[A-Za-z0-9]{10})', str(url_or_bvid or ''))
+    if not match:
+        raise ValueError('未识别到 B 站 BV 号。')
+    bvid = match.group(1)
+    op = opener(proxy)
+    headers = {'Referer': f'https://www.bilibili.com/video/{bvid}'}
+    view = json.loads(read(op, f'https://api.bilibili.com/x/web-interface/view?bvid={bvid}', headers, timeout=10))
+    aid = (view.get('data') or {}).get('aid')
+    if not aid:
+        raise SourceBlocked('无法读取 B 站稿件信息')
+    reply = json.loads(read(op, f'https://api.bilibili.com/x/v2/reply?type=1&oid={aid}&sort=2&ps={min(limit, 30)}&pn=1',
+                            headers, timeout=10))
+    return parse_bilibili_comments(reply, limit=limit)
+
+
+def parse_weibo_comments(data, limit=25):
+    if not isinstance(data, dict) or data.get('ok') != 1:
+        raise SourceBlocked('微博评论接口要求登录或访客验证')
+    rows = (data.get('data') or {}).get('data') or []
+    items, seen = [], set()
+    for row in rows:
+        cid = str(row.get('id') or '')
+        text = strip_html(row.get('text'))
+        if not text or (cid and cid in seen):
+            continue
+        if cid:
+            seen.add(cid)
+        items.append({
+            'author': str((row.get('user') or {}).get('screen_name') or '')[:60],
+            'content': text[:400],
+            'likes': to_int(row.get('like_count')),
+        })
+        if len(items) >= limit:
+            break
+    return items
+
+
+def fetch_weibo_comments(url_or_mid, proxy='', limit=25):
+    match = re.search(r'(?:detail/|status/|^)(\d{10,22})', str(url_or_mid or ''))
+    if not match:
+        raise ValueError('该条微博缺少具体博文 ID（热搜话题请先点开看具体博文）。')
+    mid = match.group(1)
+    jar = http.cookiejar.CookieJar()
+    op = opener(proxy, jar)
+    url = f'https://m.weibo.cn/comments/hotflow?id={mid}&mid={mid}&max_id_type=0'
+    data = json.loads(read(op, url, {'Referer': f'https://m.weibo.cn/detail/{mid}', 'MWeibo-Pwa': '1',
+                                     'X-Requested-With': 'XMLHttpRequest'}, timeout=10))
+    return parse_weibo_comments(data, limit=limit)
